@@ -1061,6 +1061,8 @@ class DiscordCopyTests(unittest.IsolatedAsyncioTestCase):
         """libx264 rejects an odd height under yuv420p rather than rounding
         it, so a 127x73 clip failed outright once the scale filter ran."""
         import vice.share as share_mod
+        # A real encode: use whichever H.264 encoder this ffmpeg has.
+        share_mod._h264_encoder_cache.clear()
         from vice.media import probe_media
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "Vice_Clip_1.mkv"
