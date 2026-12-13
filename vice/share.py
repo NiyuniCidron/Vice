@@ -42,6 +42,7 @@ from importlib.resources import files as _pkg_files
 from aiohttp import WSMsgType, web
 
 from . import __version__
+from . import encoders
 from . import keys as keystore
 from .editor import (DISCORD_MAX_BYTES, DISCORD_MAX_MB, DiscordTooLarge, EditorProjectStore,
                      ExportBusy, ExportManager, KeyBurn, Source, build_export_cmd,
@@ -491,7 +492,7 @@ _TRIM_ENCODERS = {
     "av1":  ("av1_nvenc", "av1_vaapi", "libsvtav1", "libx264"),
 }
 _TRIM_ENCODERS_DEFAULT = ("h264_nvenc", "h264_vaapi", "libx264")
-_VAAPI_RENDER_NODE = "/dev/dri/renderD128"
+_VAAPI_RENDER_NODE = encoders.VAAPI_RENDER_NODE
 
 _trim_encoder_cache: dict[str, list[str]] = {}
 
@@ -512,7 +513,9 @@ def _trim_encoder_candidates(vcodec: str) -> list[str]:
         picked = [n for n in names if n in installed] if installed else list(names)
         if not _is_nvidia():
             picked = [n for n in picked if not n.endswith("_nvenc")]
-        _trim_encoder_cache[key] = picked or ["libx264"]
+        # Built in is not the same as usable: Fedora's Mesa refuses VAAPI
+        # H.264 and HEVC, and ffmpeg-free has no libx264 at all.
+        _trim_encoder_cache[key] = encoders.working(picked)
     return _trim_encoder_cache[key]
 
 
@@ -527,10 +530,9 @@ def _remember_trim_encoder(vcodec: str, encoder: str) -> None:
 
 
 # H.264 encoders for the files Vice hands to other apps: the Discord copy and
-# the in-app preview proxy. libx264 first, so a system that has it gets the
-# same files as always. Fedora's stock ffmpeg (ffmpeg-free) has no libx264,
-# and before this every Discord copy on it failed with "Unknown encoder".
-_H264_ENCODERS = ("libx264", "h264_nvenc", "h264_vaapi", "libopenh264")
+# the in-app preview proxy. The same list, in the same order, as editor
+# exports and the watermark use (vice/encoders.py).
+_H264_ENCODERS = encoders.H264_ENCODERS
 
 _h264_encoder_cache: list[str] = []
 
@@ -543,9 +545,7 @@ def _h264_encoder_candidates() -> list[str]:
         picked = [n for n in _H264_ENCODERS if n in installed] if installed else list(_H264_ENCODERS)
         if not _is_nvidia():
             picked = [n for n in picked if not n.endswith("_nvenc")]
-        if not Path(_VAAPI_RENDER_NODE).exists():
-            picked = [n for n in picked if not n.endswith("_vaapi")]
-        _h264_encoder_cache[:] = picked or ["libx264"]
+        _h264_encoder_cache[:] = encoders.working(picked)
     return list(_h264_encoder_cache)
 
 
@@ -560,35 +560,8 @@ def _remember_h264_encoder(encoder: str) -> None:
 def _h264_args(encoder: str, filters: str, *, kbps: Optional[int] = None,
                quality: int = 23) -> tuple[list[str], list[str]]:
     """(arguments before -i, video arguments after it) for one H.264 encoder.
-
-    With *kbps* the encode targets that average bitrate, capped at 1.45 times
-    it, which is how the Discord copy stays under its size limit. Without it
-    the encoder's own constant-quality mode is used at roughly x264's CRF
-    *quality*. *filters* is the video filter chain; VAAPI needs the frames
-    uploaded to the GPU at its end, and takes no -pix_fmt.
-    """
-    if kbps:
-        rate = ["-b:v", f"{kbps}k", "-maxrate", f"{round(kbps * 1.45)}k",
-                "-bufsize", f"{kbps * 2}k"]
-    else:
-        rate = []
-    if encoder == "h264_vaapi":
-        mode = ["-rc_mode", "VBR", *rate] if kbps else ["-qp", str(quality)]
-        return (["-vaapi_device", _VAAPI_RENDER_NODE],
-                ["-vf", f"{filters},format=nv12,hwupload", "-c:v", encoder, *mode])
-    if encoder == "h264_nvenc":
-        mode = ["-rc", "vbr", *rate] if kbps else ["-rc", "vbr", "-cq", str(quality)]
-        return [], ["-vf", filters, "-c:v", encoder, *mode, "-preset", "p4",
-                    "-pix_fmt", "yuv420p"]
-    if encoder == "libopenh264":
-        # OpenH264 has no constant-quality mode worth the name, so the
-        # preview gets a generous bitrate instead.
-        mode = (["-rc_mode", "bitrate", *rate] if kbps
-                else ["-rc_mode", "bitrate", "-b:v", "8M", "-maxrate", "12M"])
-        return [], ["-vf", filters, "-c:v", encoder, *mode, "-pix_fmt", "yuv420p"]
-    mode = rate if kbps else ["-crf", str(quality)]
-    return [], ["-vf", filters, "-c:v", encoder, "-preset", "veryfast", *mode,
-                "-pix_fmt", "yuv420p"]
+    See :func:`vice.encoders.h264_encode_args`."""
+    return encoders.h264_vf_args(encoder, filters, kbps=kbps, quality=quality)
 
 
 def _trim_encoder_args(encoder: str,
@@ -830,7 +803,11 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
         ]
 
     try:
-        for encoder in await asyncio.to_thread(_h264_encoder_candidates):
+        candidates = await asyncio.to_thread(_h264_encoder_candidates)
+        if not candidates:
+            log.warning("preview proxy for %s: no H.264 encoder works with this ffmpeg "
+                        "(vice doctor lists why)", path.name)
+        for encoder in candidates:
             proc = await asyncio.create_subprocess_exec(
                 *_cmd(encoder),
                 stdout=asyncio.subprocess.DEVNULL,
@@ -891,7 +868,7 @@ async def _make_discord_copy(path: Path, duration: float,
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".mp4.tmp")
-    def _cmd(encoder: str) -> list[str]:
+    def _cmd(encoder: str, kbps: int = video_kbps) -> list[str]:
         # 1440p at a Discord-sized bitrate looks worse than the same bits
         # spent on 1080p, and Discord's inline player tops out there anyway.
         # The pad rounds both sides up: yuv420p has no odd dimension, and
@@ -899,7 +876,7 @@ async def _make_discord_copy(path: Path, duration: float,
         # scaled to 128x73 failed outright).
         before, video = _h264_args(
             encoder, "scale=-2:min(1080\\,ih),pad=ceil(iw/2)*2:ceil(ih/2)*2",
-            kbps=video_kbps)
+            kbps=kbps)
         return [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             *before,
@@ -912,25 +889,43 @@ async def _make_discord_copy(path: Path, duration: float,
             "-y", str(tmp),
         ]
 
+    async def _encode(encoder: str, kbps: int) -> Optional[bytes]:
+        """ffmpeg's complaint, or None when it wrote a file."""
+        proc = await asyncio.create_subprocess_exec(
+            *_cmd(encoder, kbps),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await communicate_with_timeout(proc, timeout=_DISCORD_TIMEOUT)
+        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+            return stderr or b"no output"
+        return None
+
     try:
-        for encoder in await asyncio.to_thread(_h264_encoder_candidates):
-            proc = await asyncio.create_subprocess_exec(
-                *_cmd(encoder),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await communicate_with_timeout(proc, timeout=_DISCORD_TIMEOUT)
-            if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        candidates = await asyncio.to_thread(_h264_encoder_candidates)
+        if not candidates:
+            log.warning("Discord copy of %s: no H.264 encoder works with this ffmpeg "
+                        "(vice doctor lists why)", path.name)
+        for encoder in candidates:
+            failed = await _encode(encoder, video_kbps)
+            if failed is not None:
                 log.warning("Discord copy of %s with %s failed: %s", path.name, encoder,
-                            (stderr or b"").decode(errors="replace")[:200])
+                            failed.decode(errors="replace")[:200])
                 continue
             _remember_h264_encoder(encoder)
-            # Single-pass ABR aims at the budget, it does not promise it.
-            # Never hand out or cache a copy Discord would reject.
+            # Single-pass ABR aims at the budget, it does not promise it, and
+            # OpenH264 overshoots it on busy footage. One more pass at the
+            # rate that would have fitted, with a margin, usually lands it.
             size = tmp.stat().st_size
             if size > max_bytes:
-                log.warning("Discord copy of %s came out at %.1f MB, over the cap",
-                            path.name, size / 1048576)
+                retry_kbps = max(1, int(video_kbps * max_bytes / size * 0.9))
+                log.info("Discord copy of %s came out at %.1f MB with %s, retrying at %d kb/s",
+                         path.name, size / 1048576, encoder, retry_kbps)
+                failed = await _encode(encoder, retry_kbps)
+                size = tmp.stat().st_size if failed is None else 0
+            # Never hand out or cache a copy Discord would reject.
+            if not size or size > max_bytes:
+                log.warning("Discord copy of %s did not fit under %d MB", path.name, max_mb)
                 return None
             tmp.replace(out)
             log.info("Discord copy of %s made with %s", path.name, encoder)
@@ -2244,6 +2239,9 @@ class ShareServer:
 
         if problem:
             candidates = await asyncio.to_thread(_trim_encoder_candidates, source_codec)
+            if not candidates:
+                err = (f"this ffmpeg has no working {source_codec or 'video'} encoder "
+                       "to cut on that frame (vice doctor lists why)")
             bitrate = await _video_bitrate(path)
             for encoder in candidates:
                 ok, err = await _run(_trim_cmd(encoder, bitrate), 900)
@@ -2964,13 +2962,20 @@ class ShareServer:
             key_burn = await asyncio.to_thread(
                 _key_burn_for, project, sources, work / "keys", accent,
                 self.cfg.overlay.keys_hidden, self.cfg.overlay.keys_layout)
+        encoder = await asyncio.to_thread(encoders.best_h264)
+        if encoder is None:
+            shutil.rmtree(work, ignore_errors=True)
+            return web.json_response({"ok": False, "error": (
+                "No H.264 encoder works with this ffmpeg, so Vice cannot export. "
+                "Run vice doctor to see why.")}, status=400)
         try:
             cmd = build_export_cmd(project, sources, tmp,
                                    accent=accent,
                                    text_dir=work,
                                    discord_optimized=discord_optimized,
                                    key_burn=key_burn,
-                                   discord_max_mb=self._discord_max_mb())
+                                   discord_max_mb=self._discord_max_mb(),
+                                   encoder=encoder)
         except DiscordTooLarge as exc:
             shutil.rmtree(work, ignore_errors=True)
             return web.json_response({"ok": False, "error": str(exc)}, status=400)

@@ -315,15 +315,119 @@ _dnf_ffmpeg_pkg() {
     fi
 }
 
-# ffmpeg-free is built without libx264. Recording, trimming and thumbnails do
-# not need it, so this is a warning and not a failure.
-_warn_if_no_libx264() {
+# Fedora's ffmpeg-free is built without libx264, and Fedora's Mesa refuses
+# hardware H.264 and HEVC encoding on AMD. Vice still works on both: exports
+# and Discord copies fall back to OpenH264 and gpu-screen-recorder records AV1.
+# But those files look worse for their size than on any other distro.
+# RPM Fusion carries the full builds. Adding a repository and swapping system
+# packages is the user's call, so each step is a question that defaults to No,
+# dnf still shows its own transaction before changing anything, and without a
+# terminal to ask on the commands are only printed. The commands are RPM
+# Fusion's own, from rpmfusion.org/Configuration and /Howto/Multimedia.
+_ask_yes() {
+    local ans=""
+    [[ -t 0 ]] || return 1
+    read -r -p "$1 [y/N] " ans || return 1
+    [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
+}
+
+_amd_gpu() {
+    local vendor
+    for vendor in /sys/class/drm/card*/device/vendor; do
+        [[ -r "$vendor" && "$(cat "$vendor")" == "0x1002" ]] && return 0
+    done
+    return 1
+}
+
+# A few frames through the encoder, the same check Vice makes: ffmpeg lists
+# h264_vaapi on Fedora even though Mesa refuses to open it.
+_vaapi_h264_works() {
+    [[ -e /dev/dri/renderD128 ]] || return 1
+    ffmpeg -hide_banner -nostdin -v error -vaapi_device /dev/dri/renderD128 \
+        -f lavfi -i testsrc2=size=256x144:rate=30 -vf format=nv12,hwupload \
+        -frames:v 5 -c:v h264_vaapi -f null - </dev/null &>/dev/null
+}
+
+_offer_rpmfusion_codecs() {
     command -v ffmpeg &>/dev/null || return 0
+    [[ "${OS_ID,,}" == "fedora" ]] || return 0
+    local need_ffmpeg=false need_mesa=false
     # Not grep -q, for the same SIGPIPE reason as the NVIDIA check (#325).
-    ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null && return 0
-    warn "This ffmpeg has no libx264 encoder."
-    warn "Recording, trimming and thumbnails work. Editor exports, watermarks"
-    warn "and share previews need it. Install RPM Fusion's ffmpeg to enable them."
+    if rpm -q ffmpeg-free &>/dev/null \
+       && ! ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null; then
+        need_ffmpeg=true
+    fi
+    if _amd_gpu && ! rpm -q mesa-va-drivers-freeworld &>/dev/null && ! _vaapi_h264_works; then
+        need_mesa=true
+    fi
+    if ! $need_ffmpeg && ! $need_mesa; then
+        return 0
+    fi
+
+    local fedora repos have_repos=false
+    fedora="$(rpm -E %fedora)"
+    repos="https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora}.noarch.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora}.noarch.rpm"
+    rpm -q rpmfusion-free-release &>/dev/null && have_repos=true
+
+    echo
+    warn "Fedora's own packages leave out some video encoders Vice uses:"
+    if $need_ffmpeg; then
+        warn "  This ffmpeg (ffmpeg-free) has no libx264. Editor exports, watermarks and"
+        warn "  Discord copies still work through OpenH264, but look worse at the same size."
+    fi
+    if $need_mesa; then
+        warn "  Fedora's AMD video driver refuses hardware H.264 and HEVC encoding, so"
+        warn "  recordings are AV1 and H.264 copies are encoded on the CPU."
+    fi
+    warn "RPM Fusion, a community repository that Fedora does not ship, has the full versions."
+    if ! $have_repos; then
+        warn "Using them adds RPM Fusion's free and nonfree repositories to this system."
+    fi
+
+    local declined=()
+    _rpmfusion_repos() {
+        $have_repos && return 0
+        info "Running: sudo dnf install $repos"
+        # shellcheck disable=SC2086
+        if sudo dnf install $repos; then
+            have_repos=true
+            return 0
+        fi
+        warn "Could not add RPM Fusion; leaving the system as it was."
+        return 1
+    }
+
+    if $need_ffmpeg; then
+        if _ask_yes "Switch ffmpeg-free to RPM Fusion's ffmpeg?"; then
+            if _rpmfusion_repos; then
+                info "Running: sudo dnf swap ffmpeg-free ffmpeg --allowerasing"
+                sudo dnf swap ffmpeg-free ffmpeg --allowerasing || \
+                    warn "The ffmpeg switch did not finish; Vice keeps using ffmpeg-free."
+            fi
+        else
+            declined+=("sudo dnf swap ffmpeg-free ffmpeg --allowerasing")
+        fi
+    fi
+    if $need_mesa; then
+        if _ask_yes "Install RPM Fusion's AMD video driver (mesa-va-drivers-freeworld) for hardware H.264 and HEVC?"; then
+            if _rpmfusion_repos; then
+                info "Running: sudo dnf install mesa-va-drivers-freeworld"
+                sudo dnf install mesa-va-drivers-freeworld || \
+                    warn "mesa-va-drivers-freeworld did not install; recording stays on AV1."
+            fi
+        else
+            declined+=("sudo dnf install mesa-va-drivers-freeworld")
+        fi
+    fi
+    if (( ${#declined[@]} )); then
+        info "Nothing was changed. To do it later, run:"
+        $have_repos || info "  sudo dnf install $repos"
+        local command
+        for command in "${declined[@]}"; do
+            info "  $command"
+        done
+        info "vice doctor shows which encoders Vice can use."
+    fi
 }
 
 install_pkgs_dnf() {
@@ -340,7 +444,7 @@ install_pkgs_dnf() {
         error "Fix dnf repo/package state, then rerun the installer."
         exit 1
     }
-    _warn_if_no_libx264
+    _offer_rpmfusion_codecs
     # PyQt6 + QtWebEngine for the Chromium-based native window engine.
     # One package per command: dnf fails the whole transaction on a single
     # unknown name, which used to drop PyQt6 and QtWebEngine to PyPI wheels

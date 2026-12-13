@@ -7,7 +7,7 @@ import {needsGsrSetup} from './GsrSetup';
 const GSR_FLATPAK_INSTALL = 'flatpak install flathub com.dec05eba.gpu_screen_recorder';
 
 /**
- * The four states worth interrupting for. Wording is carried over from the
+ * The states worth interrupting for. Wording is carried over from the
  * releases that introduced each one: it took real back and forth with the
  * reporters to land on text that says what happened and what to do about it.
  */
@@ -21,6 +21,8 @@ export function Banners() {
   // The Flatpak's setup step already says this, louder and with the fix.
   const recorderDown =
     status.ready === false && Boolean(status.recorder_error) && !needsGsrSetup(status, state.gsrInstall);
+  const media = status.media_tools;
+  const ffmpegMissing = Boolean(media && (!media.ffmpeg || !media.ffprobe));
 
   return (
     <div className="banners">
@@ -31,6 +33,27 @@ export function Banners() {
           <strong>{t('banners.notRecording')}</strong>
           <span className="banner-mono">{status.recorder_error}</span>
           <span>{t('banners.notRecordingHelp')}</span>
+        </Banner>
+      ) : null}
+
+      {/* Not dismissible either: without ffprobe no clip can be saved. */}
+      {ffmpegMissing ? (
+        <Banner tone="error">
+          <strong>{t('banners.ffmpegMissing')}</strong>
+          <span>{t('banners.ffmpegMissingHelp')}</span>
+        </Banner>
+      ) : null}
+
+      {media && !ffmpegMissing && (media.h264 === null || media.limited) && showing('h264-encoder') ? (
+        <Banner tone="warning" onDismiss={dismiss('h264-encoder')}>
+          <strong>{media.h264 === null ? t('banners.noH264') : t('banners.h264Limited')}</strong>
+          <span>{media.h264 === null ? t('banners.noH264Help') : t('banners.h264LimitedHelp')}</span>
+          {media.fix.length ? <span>{t('banners.h264Fix')}</span> : null}
+          {media.fix.map(command => (
+            <span key={command} className="banner-mono">
+              {command}
+            </span>
+          ))}
         </Banner>
       ) : null}
 

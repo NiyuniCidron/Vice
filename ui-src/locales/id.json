@@ -189,7 +189,14 @@
     "cannotPlayHelp": "Build Qt WebEngine yang terpasang tidak memiliki decoder H.264. Perekaman tetap berfungsi dan klip bisa dibuka di pemutar sistem. Untuk memperbaiki pemutaran dalam aplikasi, instal paket WebEngine dari distro Anda, lalu instal ulang Vice:",
     "cpuFallbackNvencApi": "Driver NVIDIA mendukung NVENC {driver}, tetapi FFmpeg di sistem ini memerlukan {required}, sehingga encoder GPU tidak dapat dibuka. Ini menurunkan laju bingkai game dan tidak bisa diatasi dengan memulai ulang komputer. Untuk kembali merekam dengan GPU, gunakan driver NVIDIA yang lebih baru, atau FFmpeg yang dibuat untuk NVENC {driver} jika kartu Anda tidak lagi mendapat driver baru.",
     "nvencUseFlatpak": "gpu-screen-recorder versi Flatpak sudah terpasang dan berfungsi dengan driver ini: pilih di Pengaturan, Perekaman.",
-    "nvencGetFlatpak": "gpu-screen-recorder versi Flatpak berfungsi dengan driver ini. Instal dengan {command}, lalu pilih di Pengaturan, Perekaman."
+    "nvencGetFlatpak": "gpu-screen-recorder versi Flatpak berfungsi dengan driver ini. Instal dengan {command}, lalu pilih di Pengaturan, Perekaman.",
+    "ffmpegMissing": "ffmpeg belum terpasang.",
+    "ffmpegMissingHelp": "Vice memerlukan ffmpeg dan ffprobe untuk menyimpan, memotong, mengekspor, dan membagikan klip. Pasang ffmpeg dengan pengelola paket Anda, lalu mulai ulang Vice.",
+    "noH264": "Tidak ada encoder H.264 yang berfungsi.",
+    "noH264Help": "Ekspor editor, watermark, dan salinan Discord akan gagal sampai ada yang berfungsi. Jalankan vice doctor di terminal untuk melihat penyebabnya.",
+    "h264Limited": "Ekspor memakai encoder H.264 dasar.",
+    "h264LimitedHelp": "ffmpeg ini tidak punya libx264, jadi ekspor editor, watermark, dan salinan Discord memakai OpenH264, yang terlihat lebih buruk pada ukuran yang sama. Jalankan vice doctor di terminal untuk detailnya.",
+    "h264Fix": "Untuk dukungan H.264 penuh dari RPM Fusion, jalankan:"
   },
   "island": {
     "cannotReach": "Tidak dapat menghubungi daemon",

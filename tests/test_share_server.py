@@ -1640,10 +1640,13 @@ class TrimEncoderTests(unittest.IsolatedAsyncioTestCase):
         share_mod._trim_encoder_cache.clear()
         self.addCleanup(share_mod._trim_encoder_cache.clear)
 
-    def _candidates(self, vcodec: str, installed: set, nvidia: bool) -> list:
+    def _candidates(self, vcodec: str, installed: set, nvidia: bool,
+                    refused: frozenset = frozenset()) -> list:
         import vice.share as share_mod
         with mock.patch.object(share_mod, "_available_encoders", return_value=installed), \
-             mock.patch.object(share_mod, "_is_nvidia", return_value=nvidia):
+             mock.patch.object(share_mod, "_is_nvidia", return_value=nvidia), \
+             mock.patch("vice.encoders.encoder_works",
+                        side_effect=lambda name: (name not in refused, "refused")):
             return share_mod._trim_encoder_candidates(vcodec)
 
     ALL = {"hevc_nvenc", "hevc_vaapi", "libx265", "libx264",
@@ -1673,6 +1676,19 @@ class TrimEncoderTests(unittest.IsolatedAsyncioTestCase):
 
     def test_software_only_ffmpeg_behaves_the_way_it_always_has(self) -> None:
         self.assertEqual(self._candidates("hevc", {"libx264"}, nvidia=True), ["libx264"])
+
+    def test_an_encoder_the_driver_refuses_is_not_offered(self) -> None:
+        # Fedora: ffmpeg lists hevc_vaapi, Mesa refuses it, libx265 is not built in.
+        self.assertEqual(
+            self._candidates("hevc", {"hevc_vaapi", "libx264"}, nvidia=False,
+                             refused=frozenset({"hevc_vaapi", "libx264"})),
+            [],
+        )
+        self.assertEqual(
+            self._candidates("av1", {"av1_vaapi", "libsvtav1", "hevc_vaapi"}, nvidia=False,
+                             refused=frozenset({"hevc_vaapi"})),
+            ["av1_vaapi", "libsvtav1"],
+        )
 
     def test_an_unanswerable_probe_still_offers_the_whole_row(self) -> None:
         # ffmpeg -encoders failing is no opinion, not "nothing is available".
@@ -3586,15 +3602,18 @@ class H264EncoderFallbackTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(_share, "_available_encoders",
                                return_value={"libx264", "libopenh264", "h264_vaapi", "h264_nvenc"}), \
              mock.patch.object(_share, "_is_nvidia", return_value=False), \
-             mock.patch.object(_share, "_VAAPI_RENDER_NODE", __file__):
+             mock.patch("vice.encoders.encoder_works", return_value=(True, "")):
             self.assertEqual(_share._h264_encoder_candidates(),
                              ["libx264", "h264_vaapi", "libopenh264"])
 
     def test_without_libx264_fedoras_encoders_are_used(self) -> None:
+        # What the Fedora 45 laptop has: h264_vaapi is listed, and Mesa refuses it.
+        refused = {"h264_vaapi": "No usable encoding profile found"}
         with mock.patch.object(_share, "_available_encoders",
                                return_value={"libopenh264", "h264_vaapi", "h264_nvenc"}), \
              mock.patch.object(_share, "_is_nvidia", return_value=False), \
-             mock.patch.object(_share, "_VAAPI_RENDER_NODE", "/nonexistent/renderD128"):
+             mock.patch("vice.encoders.encoder_works",
+                        side_effect=lambda name: (name not in refused, refused.get(name, ""))):
             self.assertEqual(_share._h264_encoder_candidates(), ["libopenh264"])
 
     def test_vaapi_uploads_frames_and_skips_pix_fmt(self) -> None:

@@ -194,7 +194,14 @@
     "cannotPlayHelp": "La version installée de Qt WebEngine n'a pas de décodeur H.264. L'enregistrement fonctionne toujours, et les clips s'ouvrent normalement dans ton lecteur système. Pour réparer la lecture dans l'application, installe le paquet WebEngine de ta distribution puis réinstalle Vice :",
     "cpuFallbackNvencApi": "Ton pilote NVIDIA prend en charge NVENC {driver}, mais la version de FFmpeg installée nécessite {required} : l'encodeur GPU ne peut donc pas démarrer. Cela peut faire baisser le nombre d'images par seconde en jeu, et redémarrer ne résoudra pas le problème. Pour réutiliser le GPU, il faut un pilote NVIDIA plus récent ou, si ta carte ne reçoit plus de nouveaux pilotes, une version de FFmpeg conçue pour NVENC {driver}.",
     "nvencUseFlatpak": "La version Flatpak de gpu-screen-recorder est installée et fonctionne avec ce pilote : sélectionne-la dans Réglages, Enregistrement.",
-    "nvencGetFlatpak": "La version Flatpak de gpu-screen-recorder fonctionne avec ce pilote. Installe-la avec {command}, puis sélectionne-la dans Réglages, Enregistrement."
+    "nvencGetFlatpak": "La version Flatpak de gpu-screen-recorder fonctionne avec ce pilote. Installe-la avec {command}, puis sélectionne-la dans Réglages, Enregistrement.",
+    "ffmpegMissing": "ffmpeg n'est pas installé.",
+    "ffmpegMissingHelp": "Vice a besoin de ffmpeg et ffprobe pour enregistrer, couper, exporter et partager des clips. Installez ffmpeg avec votre gestionnaire de paquets, puis redémarrez Vice.",
+    "noH264": "Aucun encodeur H.264 ne fonctionne.",
+    "noH264Help": "Les exports de l'éditeur, les filigranes et les copies Discord échoueront tant qu'aucun ne fonctionne. Lancez vice doctor dans un terminal pour savoir pourquoi.",
+    "h264Limited": "Les exports utilisent un encodeur H.264 basique.",
+    "h264LimitedHelp": "Ce ffmpeg n'a pas libx264 : les exports de l'éditeur, les filigranes et les copies Discord utilisent OpenH264, moins beau à taille égale. Lancez vice doctor dans un terminal pour les détails.",
+    "h264Fix": "Pour une prise en charge complète du H.264 via RPM Fusion, lancez :"
   },
   "island": {
     "cannotReach": "Impossible de joindre le daemon",

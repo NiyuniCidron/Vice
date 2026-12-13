@@ -52,6 +52,7 @@ from .keys import KeyRing, save_sidecar as save_key_sidecar
 from .media import cleanup_temp_files, probe_media
 from .overlay_host import KeyOverlayHost
 from .platform_info import detect_platform
+from . import encoders
 from . import gsr_install
 from .voice import VoiceListener, get_model_path, is_vosk_available
 from .recorder import (GSR_WINDOW_CAPTURE_WAYLAND_ERROR, GSRRecorder, capture_screenshot,
@@ -223,6 +224,10 @@ class ViceDaemon:
         self._ready = False
         # Why the recorder is not running, for the UI banner. Empty when it is.
         self._recorder_error = ""
+        # What this ffmpeg can do (vice/encoders.py), for the UI banner. None
+        # until the startup check has run.
+        self._media_tools: Optional[dict] = None
+        self._media_task: Optional[asyncio.Task] = None
         # Discord Rich Presence, default enabled, but only shown for matched games.
         self._discord_rpc = None  # type: ignore[var-annotated]
         self._discord_task: Optional[asyncio.Task] = None
@@ -301,6 +306,9 @@ class ViceDaemon:
                     self.cfg.sharing.port,
                 )
                 raise
+
+        # Test-encodes, so it runs beside startup rather than in front of it.
+        self._media_task = asyncio.create_task(self._check_media_tools())
 
         # Wire the recorder's callbacks. Must also run when a settings change
         # swaps in a new recorder, or game tagging and auto playlists silently
@@ -1503,6 +1511,7 @@ class ViceDaemon:
             "cpu_fallback":   bool(getattr(self.recorder, "cpu_fallback", False)),
             "cpu_fallback_reason":   getattr(self.recorder, "cpu_fallback_reason", None),
             "codec_fallback": bool(getattr(self.recorder, "codec_fallback", False)),
+            "media_tools":      getattr(self, "_media_tools", None),
             "backend":          self.recorder.name,
             "clips":            self._clips_in_library(),
             **self._session_fields(),
@@ -1521,6 +1530,29 @@ class ViceDaemon:
             "window_capture_unavailable": self._window_capture_unavailable(),
             "platform":         detect_platform(_install_method),
         }
+
+    async def _check_media_tools(self) -> None:
+        """Find out once what ffmpeg can do, and tell the UI. Saving a clip
+        needs ffprobe and every edit needs ffmpeg, so a missing or limited
+        ffmpeg is said upfront instead of as a different error per feature."""
+        try:
+            state = await asyncio.to_thread(encoders.status)
+        except Exception:
+            log.exception("Could not check ffmpeg")
+            return
+        self._media_tools = state
+        missing = [tool for tool in ("ffmpeg", "ffprobe") if not state[tool]]
+        if missing:
+            log.error("%s not found: clips cannot be saved, trimmed or shared until it is installed",
+                      " and ".join(missing))
+        elif state["h264"] is None:
+            log.error("No H.264 encoder works with this ffmpeg: exports, watermarks and "
+                      "Discord copies will fail. vice doctor lists why")
+        elif state["limited"]:
+            log.warning("Only OpenH264 works for H.264 here: exports and Discord copies "
+                        "use it at lower quality. vice doctor lists why")
+        if self.share:
+            await self.share.broadcast({"type": "status", "media_tools": state})
 
     # ── update check ─────────────────────────────────────────────────────────
 
@@ -1594,6 +1626,13 @@ class ViceDaemon:
             self._update_task.cancel()
             try:
                 await self._update_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        media_task = getattr(self, "_media_task", None)
+        if media_task and not media_task.done():
+            media_task.cancel()
+            try:
+                await media_task
             except (asyncio.CancelledError, Exception):
                 pass
         if self._follow_mouse_task and not self._follow_mouse_task.done():
@@ -2549,6 +2588,14 @@ def doctor() -> None:
     click.echo(f"  vosk model: {model_path or '(not found - see README)'}")
     voice_enabled = getattr(voice_cfg, "enabled", False) is True
     click.echo(f"  voice clipping: {'enabled' if voice_enabled else 'disabled'}")
+    click.echo("")
+
+    click.echo("Video encoding")
+    try:
+        for line in encoders.report_lines():
+            click.echo(line)
+    except Exception as exc:
+        click.echo(f"  ERROR: {exc}")
     click.echo("")
 
     click.echo("Audio")

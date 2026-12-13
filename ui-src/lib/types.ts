@@ -105,6 +105,8 @@ export interface Status {
   /** Set when Game Capture cannot pin a window here: GSR only does it on X11. */
   window_capture_unavailable?: 'wayland' | null;
   codec_fallback: boolean;
+  /** What this ffmpeg can do (vice/encoders.py). Null until the daemon has checked. */
+  media_tools?: MediaTools | null;
   /** Where clips land. Absent when the drive could not be measured. */
   disk?: {free: number; total: number} | null;
   update?: UpdateInfo | null;
@@ -112,6 +114,17 @@ export interface Status {
   /** Where Vice runs; nothing switches on it yet beyond the Flatpak setup. */
   platform?: PlatformInfo | null;
   voice?: VoiceState | null;
+}
+
+export interface MediaTools {
+  ffmpeg: boolean;
+  ffprobe: boolean;
+  /** The H.264 encoder exports and Discord copies use, or null when none works. */
+  h264: string | null;
+  /** Only OpenH264 works: everything runs, at lower quality. */
+  limited: boolean;
+  /** Commands that would give full H.264 support here, when Vice knows them. */
+  fix: string[];
 }
 
 export interface VoiceState {

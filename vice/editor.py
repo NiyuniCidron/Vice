@@ -29,6 +29,7 @@ from typing import Awaitable, Callable, Optional
 
 from importlib.resources import files as _pkg_files
 
+from . import encoders
 from .recorder import slugify_clip_name
 from .runtime import actual_home_dir
 
@@ -541,9 +542,11 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
                      text_dir: Optional[Path] = None,
                      discord_optimized: bool = False,
                      key_burn: Optional[KeyBurn] = None,
-                     discord_max_mb: int = DISCORD_MAX_MB) -> list[str]:
+                     discord_max_mb: int = DISCORD_MAX_MB,
+                     encoder: str = "libx264") -> list[str]:
     """Build the full ffmpeg argv for a validated project. Pure: callers
-    write out the text files (text_file_contents) before running it."""
+    write out the text files (text_file_contents) before running it, and pick
+    *encoder* with :func:`vice.encoders.best_h264`, which test-encodes."""
     fonts = fonts or font_dir()
     text_dir = text_dir or PROJECT_PATH.parent
     w, h, _ = canvas_for(project, sources)
@@ -608,6 +611,11 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
         cur = _burn_keys(lines, ctx, cur, key_burn, lane(main_id), w, h,
                          len(input_order), image_inputs)
 
+    # VAAPI encodes from GPU frames, so the graph ends with the upload.
+    before, tail, _ = encoders.h264_encode_args(encoder)
+    if tail:
+        lines.append(f"[{cur}]{tail}[venc]")
+        cur = "venc"
     vout = cur
 
     # Audio: every unmuted clip item plus every audio item mixes over a
@@ -638,17 +646,14 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
     if discord_optimized:
         # One mixed track out, whatever the sources had.
         video_kbps, audio_kbps = discord_bitrates(extent, 1, discord_max_mb)
-        video_args = ["-c:v", "libx264", "-preset", "medium",
-                     "-b:v", f"{video_kbps}k",
-                     "-maxrate", f"{round(video_kbps * 1.45)}k",
-                     "-bufsize", f"{video_kbps * 2}k"]
+        video_args = encoders.h264_encode_args(encoder, kbps=video_kbps, preset="medium")[2]
         audio_args = ["-c:a", "aac", "-b:a", f"{audio_kbps}k"]
     else:
-        video_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        video_args = encoders.h264_encode_args(encoder, quality=20)[2]
         audio_args = ["-c:a", "aac", "-b:a", "192k"]
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats",
-           "-progress", "pipe:1"]
+           "-progress", "pipe:1", *before]
     for cid in input_order:
         cmd += ["-i", str(sources[cid].path)]
     for image in image_inputs:
@@ -657,7 +662,6 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
         "-filter_complex", ";".join(lines),
         "-map", f"[{vout}]", "-map", "[aout]",
         *video_args,
-        "-pix_fmt", "yuv420p",
         *audio_args,
         "-movflags", "+faststart",
         "-t", _n(extent),

@@ -204,7 +204,14 @@
     "cannotPlayHelp": "The installed Qt WebEngine build has no H.264 decoder. Recording still works, and clips open fine in your system player. To fix in-app playback, install your distro's WebEngine package and reinstall Vice:",
     "cpuFallbackNvencApi": "Your NVIDIA driver (NVENC {driver}) is older than this system's FFmpeg needs ({required}), so Vice is recording on the CPU, which costs frames. A newer NVIDIA driver fixes it.",
     "nvencUseFlatpak": "The Flatpak gpu-screen-recorder is installed and works with this driver: choose it under Settings, Recording.",
-    "nvencGetFlatpak": "The Flatpak gpu-screen-recorder works with this driver. Install it with {command}, then choose it under Settings, Recording."
+    "nvencGetFlatpak": "The Flatpak gpu-screen-recorder works with this driver. Install it with {command}, then choose it under Settings, Recording.",
+    "ffmpegMissing": "ffmpeg is not installed.",
+    "ffmpegMissingHelp": "Vice needs ffmpeg and ffprobe to save, trim, export and share clips. Install ffmpeg with your package manager, then restart Vice.",
+    "noH264": "No H.264 encoder works.",
+    "noH264Help": "Editor exports, watermarks and Discord copies will fail until one does. Run vice doctor in a terminal to see why.",
+    "h264Limited": "Exports use a basic H.264 encoder.",
+    "h264LimitedHelp": "This ffmpeg has no libx264, so editor exports, watermarks and Discord copies use OpenH264, which looks worse at the same size. Run vice doctor in a terminal for details.",
+    "h264Fix": "To get full H.264 support from RPM Fusion, run:"
   },
   "island": {
     "cannotReach": "Vice isn't responding",

@@ -171,7 +171,14 @@
     "notRecordingHelp": "O Vice está tentando novamente por conta própria. Se for um problema de codificador, um reinício após uma atualização de driver geralmente resolve o problema, ou então escolha um codificador diferente em Configurações > Gravação.",
     "cpuFallbackHelp": "O codificador da GPU não estava abrindo, então o Vice usou o codificador da CPU no lugar para continuar clipando. O que afeta a performance de jogos. Isto normalmente ocorre quando um driver exige um reinício após uma atualização. O Vice sempre tenta a GPU primeiro ao iniciar, então, assim que a situação do driver se resolver, o Vice volta ao normal sozinho.",
     "codecFallbackHelp": "Sua GPU não codifica para o codec escolhido em Configurações > Gravação, então o gpu-screen-recorder escolheu por conta um que ele consegue lidar. As gravações seguem ocorrendo na GPU e os clipes não serão afetados. Escolher um codificador diferente nas configurações deve resolver este aviso. H.264 em particular é limitado até 4096 pixels de largura na NVIDIA, então HEVC ou AV1 são as opções corretas em um monitor grande.",
-    "cannotPlayHelp": "A build de Qt WebEngine instalada não possui um decodificador H.264. As gravações ainda funcionarão, e os clipes abrirão normalmente no reprodutor do seu sistema. Para corrigir a reprodução dentro do app, instale o pacote WebEngine da sua distro e reinstale o Vice:"
+    "cannotPlayHelp": "A build de Qt WebEngine instalada não possui um decodificador H.264. As gravações ainda funcionarão, e os clipes abrirão normalmente no reprodutor do seu sistema. Para corrigir a reprodução dentro do app, instale o pacote WebEngine da sua distro e reinstale o Vice:",
+    "ffmpegMissing": "O ffmpeg não está instalado.",
+    "ffmpegMissingHelp": "O Vice precisa do ffmpeg e do ffprobe para salvar, cortar, exportar e compartilhar clipes. Instale o ffmpeg pelo seu gerenciador de pacotes e reinicie o Vice.",
+    "noH264": "Nenhum codificador H.264 funciona.",
+    "noH264Help": "Exportações do editor, marcas d'água e cópias para o Discord vão falhar até que um funcione. Rode vice doctor em um terminal para ver o motivo.",
+    "h264Limited": "As exportações usam um codificador H.264 básico.",
+    "h264LimitedHelp": "Este ffmpeg não tem libx264, então exportações do editor, marcas d'água e cópias para o Discord usam o OpenH264, que fica pior no mesmo tamanho. Rode vice doctor em um terminal para ver os detalhes.",
+    "h264Fix": "Para ter suporte completo a H.264 pelo RPM Fusion, rode:"
   },
   "island": {
     "cannotReach": "Não foi possível comunicar com o daemon",

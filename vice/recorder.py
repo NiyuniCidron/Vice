@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from . import active_window
+from . import encoders
 from .config import Config
 from .media import get_duration as _get_duration
 from .media import probe_media_detailed
@@ -1651,14 +1652,9 @@ async def _terminate_session_capture(proc: asyncio.subprocess.Process) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _available_encoders() -> set[str]:
-    """Return the set of ffmpeg video encoders available on this system."""
-    try:
-        out = subprocess.check_output(
-            ["ffmpeg", "-hide_banner", "-encoders"], stderr=subprocess.DEVNULL, text=True
-        )
-        return {line.split()[1] for line in out.splitlines() if line.startswith(" V")}
-    except Exception:
-        return set()
+    """Return the set of ffmpeg video encoders this ffmpeg was built with.
+    Built with is not the same as usable: see :mod:`vice.encoders`."""
+    return encoders.listed_encoders()
 
 
 def choose_encoder(preferred: str) -> str:
@@ -1669,16 +1665,19 @@ def choose_encoder(preferred: str) -> str:
     if preferred != "auto":
         return preferred
 
-    enc = _available_encoders()
+    # Each one is test-encoded before it is picked: ffmpeg lists h264_vaapi
+    # on Fedora, whose Mesa then refuses it, and ffmpeg-free has no libx264.
+    order = []
     if _is_nvidia():
-        if "h264_nvenc" in enc:
-            log.info("NVIDIA GPU detected → using h264_nvenc")
-            return "h264_nvenc"
-    # AMD/Intel VAAPI (Wayland/Mesa)
-    if "h264_vaapi" in enc and _is_wayland():
-        log.info("VAAPI available → using h264_vaapi")
-        return "h264_vaapi"
-    log.info("Falling back to software encoder libx264")
+        order.append("h264_nvenc")
+    if _is_wayland():
+        order.append("h264_vaapi")
+    order += ["libx264", "libopenh264"]
+    usable = encoders.working(order)
+    if usable:
+        log.info("Using encoder %s", usable[0])
+        return usable[0]
+    log.error("No H.264 encoder works with this ffmpeg (vice doctor lists why); trying libx264")
     return "libx264"
 
 
@@ -1696,6 +1695,9 @@ def _encoder_flags(encoder: str, crf: int, depth: str = "8") -> list[str]:
     if encoder in ("h264_vaapi", "hevc_vaapi", "av1_vaapi"):
         upload = "format=p010,hwupload" if ten_bit else "format=nv12,hwupload"
         return ["-vf", upload, "-c:v", encoder, "-qp", str(crf)]
+    if encoder == "libopenh264":
+        # No CRF in OpenH264, so the same generous bitrate the preview uses.
+        return encoders.h264_encode_args(encoder)[2]
     # libx264 / libx265 software
     flags = ["-c:v", encoder, "-crf", str(crf), "-preset", "fast"]
     return flags + (["-pix_fmt", "yuv420p10le"] if ten_bit else [])
@@ -1915,6 +1917,8 @@ class Recorder(ABC):
                     cmd += ["-c", encoder]
                 elif encoder == "h264_vaapi":
                     cmd += ["-c", "h264_vaapi", "-d", "/dev/dri/renderD128"]
+                elif encoder == "libopenh264":
+                    cmd += ["-c", "libopenh264"]
                 else:
                     cmd += ["-c", "libx264"]
                 return cmd
@@ -2262,13 +2266,14 @@ async def _trim_to_last_n_seconds(path: Path, seconds: int) -> Path:
             "-y", str(tmp),
         ]
 
-    def _reencode_trim_cmd() -> list[str]:
+    def _reencode_trim_cmd(encoder: str) -> list[str]:
+        before, video = encoders.h264_vf_args(encoder, "", quality=23)
         return [
-            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", *before,
             "-ss", str(start), "-i", str(path),
             "-t", str(seconds),
             *KEEP_ALL_STREAMS,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            *video,
             "-c:a", "aac", "-b:a", "128k",
             *faststart,
             "-y", str(tmp),
@@ -2303,8 +2308,15 @@ async def _trim_to_last_n_seconds(path: Path, seconds: int) -> Path:
     problem = await _trim_problem() if ok else err
     if problem:
         log.warning("ffmpeg copy trim failed, retrying with re-encode: %s", problem)
-        ok, err = await _run_trim(_reencode_trim_cmd(), 120)
-        problem = await _trim_problem() if ok else err
+        candidates = await asyncio.to_thread(encoders.h264_encoders)
+        if not candidates:
+            problem = "no H.264 encoder works with this ffmpeg (vice doctor lists why)"
+        for encoder in candidates:
+            ok, err = await _run_trim(_reencode_trim_cmd(encoder), 120)
+            problem = await _trim_problem() if ok else err
+            if not problem:
+                break
+            log.warning("Re-encode trim of %s with %s failed: %s", path.name, encoder, problem)
         if problem:
             log.error("Could not trim %s, keeping the whole clip: %s", path.name, problem)
             tmp.unlink(missing_ok=True)
@@ -2374,35 +2386,50 @@ _WATERMARK = (
 
 
 async def _apply_watermark(path: Path) -> None:
-    """Burn the Vice watermark into *path* in-place (re-encodes with libx264)."""
+    """Burn the Vice watermark into *path* in-place. The video is re-encoded
+    as H.264 with the best encoder this ffmpeg really has (vice/encoders.py),
+    the same one editor exports use; audio is copied."""
     ext = path.suffix.lstrip(".") or "mp4"
     tmp = path.with_suffix(f".wm.{ext}")
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-i", str(path),
-        "-vf", _WATERMARK,
-        *KEEP_ALL_AUDIO,
-        "-c:v", "libx264", "-crf", "23", "-preset", "fast",
-        "-c:a", "copy",
-        *(["-movflags", "+faststart"] if ext == "mp4" else []),
-        "-y", str(tmp),
-    ]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        if proc.returncode != 0:
-            log.warning("watermark encode failed: %s", stderr.decode())
-            tmp.unlink(missing_ok=True)
-            return
-    except asyncio.TimeoutError:
-        log.warning("watermark encode timed out")
-        tmp.unlink(missing_ok=True)
+
+    def _cmd(encoder: str) -> list[str]:
+        before, video = encoders.h264_vf_args(encoder, _WATERMARK, quality=23, preset="fast")
+        return [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", *before,
+            "-i", str(path),
+            *KEEP_ALL_AUDIO,
+            *video,
+            "-c:a", "copy",
+            *(["-movflags", "+faststart"] if ext == "mp4" else []),
+            "-y", str(tmp),
+        ]
+
+    candidates = await asyncio.to_thread(encoders.h264_encoders)
+    if not candidates:
+        log.warning("Not watermarking %s: no H.264 encoder works with this ffmpeg "
+                    "(vice doctor lists why)", path.name)
         return
-    tmp.replace(path)
+    for encoder in candidates:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *_cmd(encoder),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        except asyncio.TimeoutError:
+            log.warning("watermark encode of %s with %s timed out", path.name, encoder)
+            proc.kill()
+            await proc.communicate()
+            tmp.unlink(missing_ok=True)
+            continue
+        if proc.returncode != 0:
+            log.warning("watermark encode of %s with %s failed: %s", path.name, encoder,
+                        stderr.decode(errors="replace"))
+            tmp.unlink(missing_ok=True)
+            continue
+        tmp.replace(path)
+        return
 
 
 async def _count_audio_streams(path: Path) -> int:
@@ -3010,6 +3037,8 @@ class SegmentRecorder(Recorder):
             cmd += ["-c", codec]
         elif codec == "h264_vaapi":
             cmd += ["-c", "h264_vaapi", "-d", "/dev/dri/renderD128"]
+        elif codec == "libopenh264":
+            cmd += ["-c", "libopenh264"]
         else:
             cmd += ["-c", "libx264"]
         # H.264 is the only codec wf-recorder gets here, and it has no 10-bit

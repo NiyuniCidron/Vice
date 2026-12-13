@@ -157,13 +157,18 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("command -v ffprobe", body)
         self.assertIn("printf 'ffmpeg-free\\n'", body)
 
-    def test_missing_libx264_warns_rather_than_failing(self) -> None:
-        """ffmpeg-free has no libx264. Recording still works, so this is a warning."""
+    def test_missing_libx264_offers_rather_than_failing(self) -> None:
+        """ffmpeg-free has no libx264. Everything still works through OpenH264,
+        so this is an offer that defaults to No, never a failure."""
         script = self.script
-        self.assertIn("_warn_if_no_libx264", script)
-        helper = re.search(r"_warn_if_no_libx264\(\) \{.*?\n\}", script, flags=re.S)
+        self.assertIn("    _offer_rpmfusion_codecs\n", script)
+        helper = re.search(r"^_offer_rpmfusion_codecs\(\) \{.*?^\}$", script, flags=re.S | re.M)
         self.assertIsNotNone(helper)
         self.assertNotIn("exit 1", helper.group(0))
+        self.assertIn("[y/N]", script)
+        # dnf shows its own transaction: the swap is never pre-answered.
+        self.assertNotIn("dnf swap -y", script)
+        self.assertNotIn("dnf install -y mesa-va-drivers-freeworld", script)
 
     def test_clipboard_tools_installed_per_session_type(self) -> None:
         script = self.script
@@ -318,7 +323,8 @@ class PipefailMatchTests(unittest.TestCase):
     of SIGPIPE, and pipefail turned the match into a miss (#325)."""
 
     FUNCTIONS = ("pacman_repo_has_package", "ensure_pacman_packages_resolvable",
-                 "install_pkgs_pacman", "_warn_if_no_libx264")
+                 "install_pkgs_pacman", "_ask_yes", "_amd_gpu", "_vaapi_h264_works",
+                 "_offer_rpmfusion_codecs")
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -346,7 +352,7 @@ class PipefailMatchTests(unittest.TestCase):
                        f"{self.functions}\n{call}\n")
             result = subprocess.run([bash, "-c", harness], capture_output=True, text=True,
                                     env={"PATH": f"{tmp}:{os.environ.get('PATH', '')}"},
-                                    timeout=30)
+                                    stdin=subprocess.DEVNULL, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
@@ -360,12 +366,57 @@ class PipefailMatchTests(unittest.TestCase):
         self.assertIn("NVIDIA driver userspace already installed", out)
         self.assertNotIn("nvidia-utils", out.split("SUDO", 1)[1])
 
-    def test_libx264_is_found_in_a_long_encoder_list(self) -> None:
-        out = self._run("_warn_if_no_libx264", {
-            "ffmpeg": "seq -f ' V....D aaa%g' 3000; echo ' V....D libx264  H.264'; "
-                      "seq -f ' V....D zzz%g' 3000",
+    # rpm as Fedora with ffmpeg-free and no RPM Fusion has it.
+    FEDORA_RPM = ('case "$1" in -E) echo 45; exit 0 ;; '
+                  '-q) [ "$2" = ffmpeg-free ] && exit 0; exit 1 ;; esac; exit 1')
+    NO_X264 = "echo ' V....D libopenh264  OpenH264'; echo ' V....D h264_vaapi  VAAPI'"
+
+    def _offer(self, *, answer=None, amd=False, os_id="fedora", ffmpeg=None) -> str:
+        overrides = f"_amd_gpu() {{ {'return 0' if amd else 'return 1'}; }}\n" \
+                    "_vaapi_h264_works() { return 1; }\n"
+        if answer is not None:
+            overrides += f'_ask_yes() {{ echo "ASK $1"; return {0 if answer else 1}; }}\n'
+        return self._run(f"{overrides}OS_ID={os_id} _offer_rpmfusion_codecs", {
+            "rpm": self.FEDORA_RPM,
+            "ffmpeg": ffmpeg or self.NO_X264,
+            "sudo": 'echo "SUDO $*"',
         })
+
+    def test_libx264_is_found_in_a_long_encoder_list(self) -> None:
+        out = self._offer(ffmpeg="seq -f ' V....D aaa%g' 3000; echo ' V....D libx264  H.264'; "
+                                 "seq -f ' V....D zzz%g' 3000")
         self.assertNotIn("WARN", out)
+
+    def test_without_a_terminal_it_only_prints_the_commands(self) -> None:
+        out = self._offer()
+        self.assertIn("has no libx264", out)
+        self.assertNotIn("SUDO", out)
+        self.assertIn("sudo dnf install https://mirrors.rpmfusion.org/free/fedora/"
+                      "rpmfusion-free-release-45.noarch.rpm", out)
+        self.assertIn("sudo dnf swap ffmpeg-free ffmpeg --allowerasing", out)
+
+    def test_a_no_changes_nothing(self) -> None:
+        out = self._offer(answer=False, amd=True)
+        self.assertIn("ASK Switch ffmpeg-free", out)
+        self.assertIn("ASK Install RPM Fusion's AMD video driver", out)
+        self.assertNotIn("SUDO", out)
+        self.assertIn("Nothing was changed", out)
+        self.assertIn("sudo dnf install mesa-va-drivers-freeworld", out)
+
+    def test_a_yes_adds_rpm_fusion_once_then_swaps(self) -> None:
+        out = self._offer(answer=True, amd=True)
+        sudo = [line for line in out.splitlines() if line.startswith("SUDO")]
+        self.assertEqual(sudo, [
+            "SUDO dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm "
+            "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm",
+            "SUDO dnf swap ffmpeg-free ffmpeg --allowerasing",
+            "SUDO dnf install mesa-va-drivers-freeworld",
+        ])
+        self.assertNotIn("Nothing was changed", out)
+
+    def test_other_distros_are_left_alone(self) -> None:
+        out = self._offer(answer=True, os_id="nobara")
+        self.assertEqual(out.strip(), "")
 
 
 class GsrUpgradeTests(unittest.TestCase):
