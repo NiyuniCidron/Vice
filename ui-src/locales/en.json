@@ -208,10 +208,12 @@
     "ffmpegMissing": "ffmpeg is not installed.",
     "ffmpegMissingHelp": "Vice needs ffmpeg and ffprobe to save, trim, export and share clips. Install ffmpeg with your package manager, then restart Vice.",
     "noH264": "No H.264 encoder works.",
-    "noH264Help": "Editor exports, watermarks and Discord copies will fail until one does. Run vice doctor in a terminal to see why.",
-    "h264Limited": "Exports use a basic H.264 encoder.",
-    "h264LimitedHelp": "This ffmpeg has no libx264, so editor exports, watermarks and Discord copies use OpenH264, which looks worse at the same size. Run vice doctor in a terminal for details.",
-    "h264Fix": "To get full H.264 support from RPM Fusion, run:"
+    "noH264Help": "Editor exports, watermarks and Discord copies will fail until one does. vice doctor in a terminal shows why.",
+    "h264Limited": "Exports use a basic H.264 encoder, so they look softer than they could.",
+    "h264LimitedHelp": "Install an ffmpeg with libx264 for full quality. vice doctor in a terminal has the details.",
+    "h264Fix": "RPM Fusion's ffmpeg fixes it. Run these in a terminal:",
+    "showFix": "Show how to fix",
+    "hideFix": "Hide commands"
   },
   "island": {
     "cannotReach": "Vice isn't responding",

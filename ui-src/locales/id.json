@@ -193,10 +193,12 @@
     "ffmpegMissing": "ffmpeg belum terpasang.",
     "ffmpegMissingHelp": "Vice memerlukan ffmpeg dan ffprobe untuk menyimpan, memotong, mengekspor, dan membagikan klip. Pasang ffmpeg dengan pengelola paket Anda, lalu mulai ulang Vice.",
     "noH264": "Tidak ada encoder H.264 yang berfungsi.",
-    "noH264Help": "Ekspor editor, watermark, dan salinan Discord akan gagal sampai ada yang berfungsi. Jalankan vice doctor di terminal untuk melihat penyebabnya.",
-    "h264Limited": "Ekspor memakai encoder H.264 dasar.",
-    "h264LimitedHelp": "ffmpeg ini tidak punya libx264, jadi ekspor editor, watermark, dan salinan Discord memakai OpenH264, yang terlihat lebih buruk pada ukuran yang sama. Jalankan vice doctor di terminal untuk detailnya.",
-    "h264Fix": "Untuk dukungan H.264 penuh dari RPM Fusion, jalankan:"
+    "noH264Help": "Ekspor editor, watermark, dan salinan Discord akan gagal sampai ada yang berfungsi. vice doctor di terminal menunjukkan penyebabnya.",
+    "h264Limited": "Ekspor memakai encoder H.264 dasar, jadi hasilnya kurang tajam dari seharusnya.",
+    "h264LimitedHelp": "Pasang ffmpeg dengan libx264 untuk kualitas penuh. vice doctor di terminal memberi detailnya.",
+    "h264Fix": "ffmpeg dari RPM Fusion memperbaikinya. Jalankan ini di terminal:",
+    "showFix": "Lihat cara memperbaiki",
+    "hideFix": "Sembunyikan perintah"
   },
   "island": {
     "cannotReach": "Tidak dapat menghubungi daemon",

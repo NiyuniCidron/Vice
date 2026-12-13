@@ -1,3 +1,4 @@
+import {useState} from 'react';
 import {useStore, type BannerId} from '../state/store';
 import {H264_SUPPORTED} from '../lib/env';
 import {IconClose, IconWarning} from './Icons';
@@ -22,6 +23,7 @@ export function Banners() {
   const recorderDown =
     status.ready === false && Boolean(status.recorder_error) && !needsGsrSetup(status, state.gsrInstall);
   const media = status.media_tools;
+  const [showFix, setShowFix] = useState(false);
   const ffmpegMissing = Boolean(media && (!media.ffmpeg || !media.ffprobe));
 
   return (
@@ -47,13 +49,29 @@ export function Banners() {
       {media && !ffmpegMissing && (media.h264 === null || media.limited) && showing('h264-encoder') ? (
         <Banner tone="warning" onDismiss={dismiss('h264-encoder')}>
           <strong>{media.h264 === null ? t('banners.noH264') : t('banners.h264Limited')}</strong>
-          <span>{media.h264 === null ? t('banners.noH264Help') : t('banners.h264LimitedHelp')}</span>
-          {media.fix.length ? <span>{t('banners.h264Fix')}</span> : null}
-          {media.fix.map(command => (
-            <span key={command} className="banner-mono">
-              {command}
-            </span>
-          ))}
+          {media.fix.length ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-quiet btn-sm banner-action"
+                aria-expanded={showFix}
+                onClick={() => setShowFix(open => !open)}>
+                {showFix ? t('banners.hideFix') : t('banners.showFix')}
+              </button>
+              {showFix ? (
+                <>
+                  <span>{t('banners.h264Fix')}</span>
+                  {media.fix.map(command => (
+                    <span key={command} className="banner-mono">
+                      {command}
+                    </span>
+                  ))}
+                </>
+              ) : null}
+            </>
+          ) : (
+            <span>{media.h264 === null ? t('banners.noH264Help') : t('banners.h264LimitedHelp')}</span>
+          )}
         </Banner>
       ) : null}
 

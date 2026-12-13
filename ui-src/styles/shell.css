@@ -487,6 +487,11 @@
   font-weight: 600;
 }
 
+.banner-action {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
 .banner-mono {
   font-family: var(--font-family-code);
   font-size: 12px;

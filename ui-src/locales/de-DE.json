@@ -190,10 +190,12 @@
     "ffmpegMissing": "ffmpeg ist nicht installiert.",
     "ffmpegMissingHelp": "Vice braucht ffmpeg und ffprobe, um Clips zu speichern, zu schneiden, zu exportieren und zu teilen. Installiere ffmpeg mit deinem Paketmanager und starte Vice dann neu.",
     "noH264": "Kein H.264-Encoder funktioniert.",
-    "noH264Help": "Editor-Exporte, Wasserzeichen und Discord-Kopien schlagen fehl, bis einer funktioniert. Führe vice doctor in einem Terminal aus, um den Grund zu sehen.",
-    "h264Limited": "Exporte nutzen einen einfachen H.264-Encoder.",
-    "h264LimitedHelp": "Diesem ffmpeg fehlt libx264, daher nutzen Editor-Exporte, Wasserzeichen und Discord-Kopien OpenH264, das bei gleicher Größe schlechter aussieht. Details zeigt vice doctor in einem Terminal.",
-    "h264Fix": "Für volle H.264-Unterstützung aus RPM Fusion führe aus:"
+    "noH264Help": "Editor-Exporte, Wasserzeichen und Discord-Kopien schlagen fehl, bis einer funktioniert. vice doctor in einem Terminal zeigt den Grund.",
+    "h264Limited": "Exporte nutzen einen einfachen H.264-Encoder und wirken dadurch weicher als nötig.",
+    "h264LimitedHelp": "Installiere ein ffmpeg mit libx264 für volle Qualität. Details zeigt vice doctor in einem Terminal.",
+    "h264Fix": "Das ffmpeg von RPM Fusion behebt das. Führe dies in einem Terminal aus:",
+    "showFix": "Lösung anzeigen",
+    "hideFix": "Befehle ausblenden"
   },
   "island": {
     "cannotReach": "Daemon nicht erreichbar",
