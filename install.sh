@@ -377,7 +377,7 @@ _offer_rpmfusion_codecs() {
     fi
     if $need_mesa; then
         warn "  Fedora's AMD video driver refuses hardware H.264 and HEVC encoding, so"
-        warn "  recordings are AV1 and H.264 copies are encoded on the CPU."
+        warn "  gpu-screen-recorder records AV1 and H.264 copies are encoded on the CPU."
     fi
     warn "RPM Fusion, a community repository that Fedora does not ship, has the full versions."
     if ! $have_repos; then
