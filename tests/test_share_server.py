@@ -923,6 +923,11 @@ class PreviewProxyTests(unittest.IsolatedAsyncioTestCase):
 class DiscordCopyTests(unittest.IsolatedAsyncioTestCase):
     """The share sheet drags a copy sized for Discord's upload cap."""
 
+    def setUp(self) -> None:
+        # Pin the encoder so these tests do not depend on this machine's ffmpeg.
+        _share._h264_encoder_cache[:] = ["libx264"]
+        self.addCleanup(_share._h264_encoder_cache.clear)
+
     class _FakeProc:
         returncode = 0
 
