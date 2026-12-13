@@ -1046,6 +1046,52 @@ def _copy_files_with_qt(paths: list[Path]) -> bool:
     return bool(copied)
 
 
+def copy_text_to_clipboard(text: str) -> bool:
+    """Copy *text* to the system clipboard via wl-copy / xclip / xsel.
+
+    All three fork into the background after reading their input and keep
+    serving the clipboard from there, and that child inherits stderr. So the
+    copy is judged by the parent's exit status, and stderr goes to a file:
+    reading it from a pipe would wait for the background child, which only
+    exits when something else takes the clipboard, and a copy that worked
+    would time out and be reported as failed. Every attempt is logged at
+    DEBUG level; --debug captures it in ~/.local/share/vice/vice-debug.log.
+    """
+    import tempfile
+    payload = (text or "").encode("utf-8")
+    preview = (text or "")[:80].replace("\n", "\\n")
+    log.debug("copy_to_clipboard: len=%d preview=%r", len(text or ""), preview)
+    attempts = (["wl-copy"],
+                ["xclip", "-selection", "clipboard"],
+                ["xsel", "--clipboard", "--input"])
+    for cmd in attempts:
+        p = None
+        try:
+            with tempfile.TemporaryFile() as err:
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                     stdout=subprocess.DEVNULL, stderr=err)
+                p.communicate(input=payload, timeout=2.0)
+                err.seek(0)
+                log.debug("copy_to_clipboard: %s rc=%s stderr=%r",
+                          cmd[0], p.returncode,
+                          err.read(400).decode(errors="replace"))
+            if p.returncode == 0:
+                return True
+        except FileNotFoundError:
+            log.debug("copy_to_clipboard: %s not installed", cmd[0])
+        except subprocess.TimeoutExpired:
+            log.warning("copy_to_clipboard: %s hung, killing", cmd[0])
+            if p is not None:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        except Exception as exc:
+            log.warning("copy_to_clipboard: %s raised %s", cmd[0], exc)
+    log.warning("copy_to_clipboard: no backend succeeded")
+    return False
+
+
 def _close_window_after_bridge(win) -> None:
     """Let pywebview return the JS call before tearing down its event loop."""
     caller = threading.current_thread()
@@ -1133,43 +1179,11 @@ def _run_webview(url: str) -> None:
                 return False
 
         def copy_to_clipboard(self, text: str) -> bool:
-            """Copy `text` to the system clipboard via wl-copy / xclip / xsel.
-
-            Invoked from JS as window.pywebview.api.copy_to_clipboard(text).
+            """Invoked from JS as window.pywebview.api.copy_to_clipboard(text).
             QtWebEngine's in-page Clipboard API is unreliable (and has been
-            seen to crash the render process) on http:// origins, so we bypass
-            it here. Every attempt is logged at DEBUG level; enable --debug
-            to capture the trace in ~/.local/share/vice/vice-debug.log.
-            """
-            import subprocess as _sp
-            payload = (text or "").encode("utf-8")
-            preview = (text or "")[:80].replace("\n", "\\n")
-            log.debug("copy_to_clipboard: len=%d preview=%r", len(text or ""), preview)
-            attempts = (["wl-copy"],
-                        ["xclip", "-selection", "clipboard"],
-                        ["xsel", "--clipboard", "--input"])
-            for cmd in attempts:
-                p = None
-                try:
-                    p = _sp.Popen(cmd, stdin=_sp.PIPE,
-                                  stdout=_sp.DEVNULL, stderr=_sp.PIPE)
-                    _, stderr = p.communicate(input=payload, timeout=2.0)
-                    log.debug("copy_to_clipboard: %s rc=%s stderr=%r",
-                              cmd[0], p.returncode,
-                              (stderr or b"").decode(errors="replace")[:200])
-                    if p.returncode == 0:
-                        return True
-                except FileNotFoundError:
-                    log.debug("copy_to_clipboard: %s not installed", cmd[0])
-                except _sp.TimeoutExpired:
-                    log.warning("copy_to_clipboard: %s hung, killing", cmd[0])
-                    if p is not None:
-                        try: p.kill()
-                        except Exception: pass
-                except Exception as exc:
-                    log.warning("copy_to_clipboard: %s raised %s", cmd[0], exc)
-            log.warning("copy_to_clipboard: no backend succeeded")
-            return False
+            seen to crash the render process) on http:// origins, so the copy
+            goes through the system tools instead."""
+            return copy_text_to_clipboard(text)
 
     api = _API()
 
