@@ -3564,3 +3564,95 @@ class XdgOpenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLogs("vice.share", level="WARNING") as logs:
             await _share._xdg_open(Path(self.tmp.name))
         self.assertIn("exited 4", "\n".join(logs.output))
+
+
+@unittest.skipUnless(ShareServer is not None, "aiohttp is not installed")
+class H264EncoderFallbackTests(unittest.IsolatedAsyncioTestCase):
+    """Fedora's stock ffmpeg has no libx264, so the Discord copy and the
+    preview proxy fall back to an H.264 encoder that is installed."""
+
+    def setUp(self) -> None:
+        _share._h264_encoder_cache.clear()
+        self.addCleanup(_share._h264_encoder_cache.clear)
+
+    def test_candidates_keep_only_installed_encoders_libx264_first(self) -> None:
+        with mock.patch.object(_share, "_available_encoders",
+                               return_value={"libx264", "libopenh264", "h264_vaapi", "h264_nvenc"}), \
+             mock.patch.object(_share, "_is_nvidia", return_value=False), \
+             mock.patch.object(_share, "_VAAPI_RENDER_NODE", __file__):
+            self.assertEqual(_share._h264_encoder_candidates(),
+                             ["libx264", "h264_vaapi", "libopenh264"])
+
+    def test_without_libx264_fedoras_encoders_are_used(self) -> None:
+        with mock.patch.object(_share, "_available_encoders",
+                               return_value={"libopenh264", "h264_vaapi", "h264_nvenc"}), \
+             mock.patch.object(_share, "_is_nvidia", return_value=False), \
+             mock.patch.object(_share, "_VAAPI_RENDER_NODE", "/nonexistent/renderD128"):
+            self.assertEqual(_share._h264_encoder_candidates(), ["libopenh264"])
+
+    def test_vaapi_uploads_frames_and_skips_pix_fmt(self) -> None:
+        before, video = _share._h264_args("h264_vaapi", "pad=2:2", kbps=1000)
+        self.assertEqual(before, ["-vaapi_device", "/dev/dri/renderD128"])
+        self.assertIn("pad=2:2,format=nv12,hwupload", video)
+        self.assertNotIn("-pix_fmt", video)
+        self.assertIn("1450k", video)
+
+    def test_openh264_targets_the_bitrate(self) -> None:
+        _, video = _share._h264_args("libopenh264", "pad=2:2", kbps=1000)
+        self.assertEqual(video[video.index("-rc_mode") + 1], "bitrate")
+        self.assertEqual(video[video.index("-b:v") + 1], "1000k")
+
+    def test_libx264_args_are_unchanged(self) -> None:
+        _, video = _share._h264_args("libx264", "f", kbps=1000)
+        self.assertEqual(video, ["-vf", "f", "-c:v", "libx264", "-preset", "veryfast",
+                                 "-b:v", "1000k", "-maxrate", "1450k", "-bufsize", "2000k",
+                                 "-pix_fmt", "yuv420p"])
+
+    async def test_discord_copy_falls_back_when_an_encoder_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "clip.mkv"
+            src.write_bytes(b"source")
+            used: list[str] = []
+
+            async def _fake_exec(*cmd, **kwargs):
+                encoder = cmd[cmd.index("-c:v") + 1]
+                used.append(encoder)
+                out = Path(cmd[-1])
+                proc = mock.MagicMock()
+                if encoder == "libopenh264":
+                    out.write_bytes(b"video")
+                    proc.returncode = 0
+                else:
+                    proc.returncode = 1
+                return proc
+
+            async def _communicate(proc, timeout):
+                return b"", b"Unknown encoder"
+
+            _share._h264_encoder_cache[:] = ["libx264", "libopenh264"]
+            with mock.patch("asyncio.create_subprocess_exec", new=_fake_exec), \
+                 mock.patch.object(_share, "communicate_with_timeout", _communicate):
+                out = await _share._make_discord_copy(src, 10)
+
+            self.assertEqual(used, ["libx264", "libopenh264"])
+            self.assertIsNotNone(out)
+            self.assertEqual(out.read_bytes(), b"video")
+            self.assertEqual(_share._h264_encoder_cache[0], "libopenh264")
+
+    async def test_discord_copy_gives_up_when_every_encoder_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "clip.mkv"
+            src.write_bytes(b"source")
+
+            async def _fake_exec(*cmd, **kwargs):
+                proc = mock.MagicMock()
+                proc.returncode = 1
+                return proc
+
+            async def _communicate(proc, timeout):
+                return b"", b"nope"
+
+            _share._h264_encoder_cache[:] = ["libx264", "libopenh264"]
+            with mock.patch("asyncio.create_subprocess_exec", new=_fake_exec), \
+                 mock.patch.object(_share, "communicate_with_timeout", _communicate):
+                self.assertIsNone(await _share._make_discord_copy(src, 10))

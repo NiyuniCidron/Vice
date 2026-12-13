@@ -526,6 +526,71 @@ def _remember_trim_encoder(vcodec: str, encoder: str) -> None:
         picked.insert(0, encoder)
 
 
+# H.264 encoders for the files Vice hands to other apps: the Discord copy and
+# the in-app preview proxy. libx264 first, so a system that has it gets the
+# same files as always. Fedora's stock ffmpeg (ffmpeg-free) has no libx264,
+# and before this every Discord copy on it failed with "Unknown encoder".
+_H264_ENCODERS = ("libx264", "h264_nvenc", "h264_vaapi", "libopenh264")
+
+_h264_encoder_cache: list[str] = []
+
+
+def _h264_encoder_candidates() -> list[str]:
+    """H.264 encoders this ffmpeg has, best first. Cached: probing shells out."""
+    if not _h264_encoder_cache:
+        installed = _available_encoders()
+        # An empty probe is no opinion, so try the whole list rather than none.
+        picked = [n for n in _H264_ENCODERS if n in installed] if installed else list(_H264_ENCODERS)
+        if not _is_nvidia():
+            picked = [n for n in picked if not n.endswith("_nvenc")]
+        if not Path(_VAAPI_RENDER_NODE).exists():
+            picked = [n for n in picked if not n.endswith("_vaapi")]
+        _h264_encoder_cache[:] = picked or ["libx264"]
+    return list(_h264_encoder_cache)
+
+
+def _remember_h264_encoder(encoder: str) -> None:
+    """Move the encoder that worked to the front, so later copies skip the
+    ones that already failed here."""
+    if encoder in _h264_encoder_cache:
+        _h264_encoder_cache.remove(encoder)
+        _h264_encoder_cache.insert(0, encoder)
+
+
+def _h264_args(encoder: str, filters: str, *, kbps: Optional[int] = None,
+               quality: int = 23) -> tuple[list[str], list[str]]:
+    """(arguments before -i, video arguments after it) for one H.264 encoder.
+
+    With *kbps* the encode targets that average bitrate, capped at 1.45 times
+    it, which is how the Discord copy stays under its size limit. Without it
+    the encoder's own constant-quality mode is used at roughly x264's CRF
+    *quality*. *filters* is the video filter chain; VAAPI needs the frames
+    uploaded to the GPU at its end, and takes no -pix_fmt.
+    """
+    if kbps:
+        rate = ["-b:v", f"{kbps}k", "-maxrate", f"{round(kbps * 1.45)}k",
+                "-bufsize", f"{kbps * 2}k"]
+    else:
+        rate = []
+    if encoder == "h264_vaapi":
+        mode = ["-rc_mode", "VBR", *rate] if kbps else ["-qp", str(quality)]
+        return (["-vaapi_device", _VAAPI_RENDER_NODE],
+                ["-vf", f"{filters},format=nv12,hwupload", "-c:v", encoder, *mode])
+    if encoder == "h264_nvenc":
+        mode = ["-rc", "vbr", *rate] if kbps else ["-rc", "vbr", "-cq", str(quality)]
+        return [], ["-vf", filters, "-c:v", encoder, *mode, "-preset", "p4",
+                    "-pix_fmt", "yuv420p"]
+    if encoder == "libopenh264":
+        # OpenH264 has no constant-quality mode worth the name, so the
+        # preview gets a generous bitrate instead.
+        mode = (["-rc_mode", "bitrate", *rate] if kbps
+                else ["-rc_mode", "bitrate", "-b:v", "8M", "-maxrate", "12M"])
+        return [], ["-vf", filters, "-c:v", encoder, *mode, "-pix_fmt", "yuv420p"]
+    mode = rate if kbps else ["-crf", str(quality)]
+    return [], ["-vf", filters, "-c:v", encoder, "-preset", "veryfast", *mode,
+                "-pix_fmt", "yuv420p"]
+
+
 def _trim_encoder_args(encoder: str,
                        bitrate: Optional[int] = None) -> tuple[list[str], list[str]]:
     """(arguments before -i, arguments after) for one trim encoder.
@@ -745,35 +810,41 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
 
     PROXY_DIR.mkdir(parents=True, exist_ok=True)
     tmp = proxy.with_suffix(".mp4.tmp")
-    # Same duration and fps as the source so trim in/out points map 1:1 to the
-    # original file, which is what the trim endpoint actually cuts.
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-threads", "2", "-filter_threads", "1",
-        "-i", str(path),
-        "-map", "0:v:0?", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-threads:v", "2",
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k",
-        "-movflags", "+faststart",
-        # The temp name ends in .tmp, so name the container explicitly.
-        "-f", "mp4",
-        "-y", str(tmp),
-    ]
+    def _cmd(encoder: str) -> list[str]:
+        # Same duration and fps as the source so trim in/out points map 1:1
+        # to the original file, which is what the trim endpoint actually cuts.
+        before, video = _h264_args(encoder, "pad=ceil(iw/2)*2:ceil(ih/2)*2", quality=23)
+        return [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-threads", "2", "-filter_threads", "1",
+            *before,
+            "-i", str(path),
+            "-map", "0:v:0?", "-map", "0:a?",
+            *video,
+            "-threads:v", "2",
+            "-c:a", "aac", "-b:a", "160k",
+            "-movflags", "+faststart",
+            # The temp name ends in .tmp, so name the container explicitly.
+            "-f", "mp4",
+            "-y", str(tmp),
+        ]
+
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await communicate_with_timeout(proc, timeout=_PREVIEW_TIMEOUT)
-        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-            log.warning("preview proxy for %s failed: %s", path.name,
-                        (stderr or b"").decode(errors="replace")[:200])
-            return None
-        tmp.replace(proxy)
-        return proxy
+        for encoder in await asyncio.to_thread(_h264_encoder_candidates):
+            proc = await asyncio.create_subprocess_exec(
+                *_cmd(encoder),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await communicate_with_timeout(proc, timeout=_PREVIEW_TIMEOUT)
+            if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                log.warning("preview proxy for %s with %s failed: %s", path.name, encoder,
+                            (stderr or b"").decode(errors="replace")[:200])
+                continue
+            _remember_h264_encoder(encoder)
+            tmp.replace(proxy)
+            return proxy
+        return None
     except asyncio.TimeoutError:
         log.warning("preview proxy for %s timed out after %ss", path.name, _PREVIEW_TIMEOUT)
         return None
@@ -820,46 +891,51 @@ async def _make_discord_copy(path: Path, duration: float,
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".mp4.tmp")
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-i", str(path),
-        "-map", "0:v:0?", "-map", "0:a?",
+    def _cmd(encoder: str) -> list[str]:
         # 1440p at a Discord-sized bitrate looks worse than the same bits
         # spent on 1080p, and Discord's inline player tops out there anyway.
         # The pad rounds both sides up: yuv420p has no odd dimension, and
         # libx264 refuses the frame rather than fixing it (a 127x73 source
         # scaled to 128x73 failed outright).
-        "-vf", "scale=-2:min(1080\\,ih),pad=ceil(iw/2)*2:ceil(ih/2)*2",
-        "-c:v", "libx264", "-preset", "veryfast",
-        "-b:v", f"{video_kbps}k",
-        "-maxrate", f"{round(video_kbps * 1.45)}k",
-        "-bufsize", f"{video_kbps * 2}k",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", f"{audio_kbps}k",
-        "-movflags", "+faststart",
-        "-f", "mp4",
-        "-y", str(tmp),
-    ]
+        before, video = _h264_args(
+            encoder, "scale=-2:min(1080\\,ih),pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            kbps=video_kbps)
+        return [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            *before,
+            "-i", str(path),
+            "-map", "0:v:0?", "-map", "0:a?",
+            *video,
+            "-c:a", "aac", "-b:a", f"{audio_kbps}k",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+            "-y", str(tmp),
+        ]
+
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await communicate_with_timeout(proc, timeout=_DISCORD_TIMEOUT)
-        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-            log.warning("Discord copy of %s failed: %s", path.name,
-                        (stderr or b"").decode(errors="replace")[:200])
-            return None
-        # Single-pass ABR aims at the budget, it does not promise it. Never
-        # hand out or cache a copy Discord would reject.
-        size = tmp.stat().st_size
-        if size > max_bytes:
-            log.warning("Discord copy of %s came out at %.1f MB, over the cap",
-                        path.name, size / 1048576)
-            return None
-        tmp.replace(out)
-        return out
+        for encoder in await asyncio.to_thread(_h264_encoder_candidates):
+            proc = await asyncio.create_subprocess_exec(
+                *_cmd(encoder),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await communicate_with_timeout(proc, timeout=_DISCORD_TIMEOUT)
+            if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                log.warning("Discord copy of %s with %s failed: %s", path.name, encoder,
+                            (stderr or b"").decode(errors="replace")[:200])
+                continue
+            _remember_h264_encoder(encoder)
+            # Single-pass ABR aims at the budget, it does not promise it.
+            # Never hand out or cache a copy Discord would reject.
+            size = tmp.stat().st_size
+            if size > max_bytes:
+                log.warning("Discord copy of %s came out at %.1f MB, over the cap",
+                            path.name, size / 1048576)
+                return None
+            tmp.replace(out)
+            log.info("Discord copy of %s made with %s", path.name, encoder)
+            return out
+        return None
     except asyncio.TimeoutError:
         log.warning("Discord copy of %s timed out after %ss", path.name,
                     _DISCORD_TIMEOUT)
