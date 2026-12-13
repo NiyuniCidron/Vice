@@ -1,9 +1,9 @@
 import {useEffect, useState} from 'react';
 
 import {api} from '../lib/api';
-import {copyToClipboard} from '../lib/clipboard';
 import {openExternal} from '../lib/env';
 import {useStore} from '../state/store';
+import {CommandBlock, useCommandCopy} from './CommandCopy';
 import {Modal} from './Modal';
 import {t} from '../lib/i18n';
 
@@ -24,10 +24,14 @@ export function UpdateNotice({
   forceOpen: boolean;
   onClose: () => void;
 }) {
-  const {state, notify} = useStore();
+  const {state} = useStore();
   const update = state.update;
   const [auto, setAuto] = useState(false);
-  const [manualCopy, setManualCopy] = useState<string | null>(null);
+  const [copyCommand, manualCopy] = useCommandCopy({
+    copied: t('update.commandCopied'),
+    manualTitle: t('update.copyTitle'),
+    manualBody: t('update.copyByHand'),
+  });
 
   useEffect(() => {
     if (!update?.version) return;
@@ -67,20 +71,6 @@ export function UpdateNotice({
     close();
   };
 
-  const copyCommand = async () => {
-    if (!command) return;
-    if (await copyToClipboard(command)) {
-      notify({
-        kind: 'info',
-        title: t('update.commandCopied'),
-        tone: 'accent',
-        holdMs: 4000,
-      });
-    } else {
-      setManualCopy(command);
-    }
-  };
-
   return (
     <>
       <Modal
@@ -99,7 +89,7 @@ export function UpdateNotice({
               {t('update.releaseNotes')}
             </button>
             {command ? (
-              <button type="button" className="btn" onClick={() => void copyCommand()}>
+              <button type="button" className="btn" onClick={() => void copyCommand(command)}>
                 {t('update.copyCommand')}
               </button>
             ) : null}
@@ -109,7 +99,7 @@ export function UpdateNotice({
           {t('update.youAreOn', {version: state.status.version || t('update.olderRelease')})}
           {command ? t('update.updateWith') : ''}
         </p>
-        {command ? <code className="update-cmd mono">{command}</code> : null}
+        {command ? <CommandBlock command={command} /> : null}
         {update.notes?.length ? (
           <ul className="update-notes">
             {update.notes.map(note => (
@@ -119,10 +109,7 @@ export function UpdateNotice({
         ) : null}
       </Modal>
 
-      <Modal open={manualCopy !== null} title={t('update.copyTitle')} onClose={() => setManualCopy(null)}>
-        <p>{t('update.copyByHand')}</p>
-        <textarea className="manual-copy" readOnly value={manualCopy ?? ''} rows={2} />
-      </Modal>
+      {manualCopy}
     </>
   );
 }

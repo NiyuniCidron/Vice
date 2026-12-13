@@ -2,6 +2,9 @@ import {useState} from 'react';
 import {useStore, type BannerId} from '../state/store';
 import {AV1_SUPPORTED, H264_SUPPORTED} from '../lib/env';
 import {IconClose, IconWarning} from './Icons';
+import {Modal} from './Modal';
+import {OverlayPortal} from './OverlayPortal';
+import {CommandBlock, useCommandCopy} from './CommandCopy';
 import {t} from '../lib/i18n';
 import {needsGsrSetup} from './GsrSetup';
 
@@ -23,7 +26,7 @@ export function Banners() {
   const recorderDown =
     status.ready === false && Boolean(status.recorder_error) && !needsGsrSetup(status, state.gsrInstall);
   const media = status.media_tools;
-  const [showFix, setShowFix] = useState(false);
+  const [fixOpen, setFixOpen] = useState(false);
   const ffmpegMissing = Boolean(media && (!media.ffmpeg || !media.ffprobe));
 
   return (
@@ -47,33 +50,26 @@ export function Banners() {
       ) : null}
 
       {media && !ffmpegMissing && (media.h264 === null || media.limited) && showing('h264-encoder') ? (
-        <Banner tone="warning" onDismiss={dismiss('h264-encoder')}>
-          <strong>{media.h264 === null ? t('banners.noH264') : t('banners.h264Limited')}</strong>
-          {media.fix.length ? (
-            <>
-              <button
-                type="button"
-                className="btn btn-quiet btn-sm banner-action"
-                aria-expanded={showFix}
-                onClick={() => setShowFix(open => !open)}>
-                {showFix ? t('banners.hideFix') : t('banners.showFix')}
+        <Banner
+          tone="warning"
+          onDismiss={dismiss('h264-encoder')}
+          action={
+            media.fix.length ? (
+              <button type="button" className="btn btn-quiet btn-sm" onClick={() => setFixOpen(true)}>
+                {t('banners.showFix')}
               </button>
-              {showFix ? (
-                <>
-                  <span>{t('banners.h264Fix')}</span>
-                  {media.fix.map(command => (
-                    <span key={command} className="banner-mono">
-                      {command}
-                    </span>
-                  ))}
-                </>
-              ) : null}
-            </>
-          ) : (
+            ) : undefined
+          }>
+          <strong>{media.h264 === null ? t('banners.noH264') : t('banners.h264Limited')}</strong>
+          {media.fix.length ? null : (
             <span>{media.h264 === null ? t('banners.noH264Help') : t('banners.h264LimitedHelp')}</span>
           )}
         </Banner>
       ) : null}
+      {/* Outside the scrolling page, like Home's other dialogs. */}
+      <OverlayPortal>
+        <FixCommandsModal open={fixOpen} commands={media?.fix ?? []} onClose={() => setFixOpen(false)} />
+      </OverlayPortal>
 
       {status.cpu_fallback && showing('cpu') ? (
         <Banner tone="warning" onDismiss={dismiss('cpu')}>
@@ -117,19 +113,58 @@ export function Banners() {
   );
 }
 
+/**
+ * The RPM Fusion commands, shown and copied the same way as the update
+ * notice's command.
+ */
+function FixCommandsModal({open, commands, onClose}: {open: boolean; commands: string[]; onClose: () => void}) {
+  const [copy, manualCopy] = useCommandCopy({
+    copied: t('banners.commandsCopied'),
+    manualTitle: t('banners.copyTitle'),
+    manualBody: t('banners.copyByHand'),
+  });
+  return (
+    <>
+      <Modal
+        open={open}
+        title={t('banners.fixTitle')}
+        onClose={onClose}
+        footer={
+          <>
+            <button type="button" className="btn btn-quiet" onClick={onClose}>
+              {t('common.close')}
+            </button>
+            <button type="button" className="btn" onClick={() => void copy(commands.join('\n'))}>
+              {t('banners.copyCommands')}
+            </button>
+          </>
+        }>
+        <p>{t('banners.h264Fix')}</p>
+        {commands.map(command => (
+          <CommandBlock key={command} command={command} />
+        ))}
+      </Modal>
+      {manualCopy}
+    </>
+  );
+}
+
 function Banner({
   tone,
   onDismiss,
+  action,
   children,
 }: {
   tone: 'error' | 'warning';
   onDismiss?: () => void;
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <div className="banner" data-tone={tone} role={tone === 'error' ? 'alert' : 'status'}>
       <IconWarning size={17} className="banner-icon" />
       <div className="banner-text">{children}</div>
+      {action ? <div className="banner-action">{action}</div> : null}
       {onDismiss ? (
         <button type="button" className="banner-close" onClick={onDismiss} aria-label={t('common.dismiss')}>
           <IconClose size={14} />

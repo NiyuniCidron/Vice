@@ -203,7 +203,11 @@
     "h264LimitedHelp": "Installez un ffmpeg avec libx264 pour une qualité complète. vice doctor dans un terminal donne les détails.",
     "h264Fix": "Le ffmpeg de RPM Fusion corrige cela. Lancez ceci dans un terminal :",
     "showFix": "Voir comment corriger",
-    "hideFix": "Masquer les commandes"
+    "fixTitle": "Installer l'encodeur H.264 complet",
+    "copyCommands": "Copier les commandes",
+    "commandsCopied": "Commandes copiées, collez-les dans un terminal",
+    "copyTitle": "Copier ces commandes",
+    "copyByHand": "Le presse-papiers n'était pas disponible, voici les commandes à copier à la main."
   },
   "island": {
     "cannotReach": "Impossible de joindre le daemon",

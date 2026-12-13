@@ -213,7 +213,11 @@
     "h264LimitedHelp": "Install an ffmpeg with libx264 for full quality. vice doctor in a terminal has the details.",
     "h264Fix": "RPM Fusion's ffmpeg fixes it. Run these in a terminal:",
     "showFix": "Show how to fix",
-    "hideFix": "Hide commands"
+    "fixTitle": "Get the full H.264 encoder",
+    "copyCommands": "Copy commands",
+    "commandsCopied": "Commands copied, paste them into a terminal",
+    "copyTitle": "Copy these commands",
+    "copyByHand": "The clipboard was not available, so here are the commands to copy by hand."
   },
   "island": {
     "cannotReach": "Vice isn't responding",

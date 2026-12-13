@@ -198,7 +198,11 @@
     "h264LimitedHelp": "Pasang ffmpeg dengan libx264 untuk kualitas penuh. vice doctor di terminal memberi detailnya.",
     "h264Fix": "ffmpeg dari RPM Fusion memperbaikinya. Jalankan ini di terminal:",
     "showFix": "Lihat cara memperbaiki",
-    "hideFix": "Sembunyikan perintah"
+    "fixTitle": "Pasang encoder H.264 lengkap",
+    "copyCommands": "Salin perintah",
+    "commandsCopied": "Perintah tersalin, tempel ke terminal",
+    "copyTitle": "Salin perintah ini",
+    "copyByHand": "Papan klip tidak tersedia, jadi ini perintah untuk disalin secara manual."
   },
   "island": {
     "cannotReach": "Tidak dapat menghubungi daemon",

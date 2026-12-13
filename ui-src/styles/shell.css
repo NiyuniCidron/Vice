@@ -475,6 +475,8 @@
 }
 
 .banner-text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -487,9 +489,11 @@
   font-weight: 600;
 }
 
+/* Beside the message, next to the close button, centred on its first line
+   (a small button is 12px taller than a line of banner text). */
 .banner-action {
-  align-self: flex-start;
-  margin-top: 4px;
+  flex: none;
+  margin-block: -6px;
 }
 
 .banner-mono {
@@ -500,7 +504,6 @@
 
 .banner-close {
   flex: none;
-  margin-left: auto;
   width: 28px;
   height: 28px;
   display: grid;

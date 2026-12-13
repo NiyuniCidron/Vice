@@ -1097,6 +1097,11 @@ kbd {
 
 .update-cmd {
   display: block;
+  /* The native window turns text selection off; a command must be
+     selectable in case the copy button can't reach the clipboard. */
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
   padding: var(--spacing-3);
   border-radius: var(--radius-inner);
   background: var(--control);
