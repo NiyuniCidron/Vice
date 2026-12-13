@@ -181,6 +181,31 @@ def h264_encode_args(encoder: str, *, kbps: Optional[int] = None, quality: int =
     return [], "", ["-c:v", encoder, "-preset", preset, *mode, "-pix_fmt", "yuv420p"]
 
 
+# AV1 for in-app previews where the window cannot decode H.264: Fedora's
+# QtWebEngine uses Fedora's libavcodec, which has no H.264 decoder it accepts,
+# while AV1 decodes there. Only encoders verified on such a machine are listed.
+AV1_PREVIEW_ENCODERS = ("av1_vaapi", "libsvtav1")
+
+
+def av1_preview_encoders() -> list[str]:
+    """Working AV1 encoders for previews, fastest first. May be empty."""
+    return working(AV1_PREVIEW_ENCODERS)
+
+
+def av1_preview_args(encoder: str, filters: str) -> tuple[list[str], list[str]]:
+    """(arguments before -i, ``-vf`` plus codec arguments) for an AV1 preview.
+
+    A preview only has to look right in the player, so it gets a generous
+    bitrate on the GPU and SVT-AV1's fast presets on the CPU.
+    """
+    if encoder == "av1_vaapi":
+        return (["-vaapi_device", VAAPI_RENDER_NODE],
+                ["-vf", ",".join(p for p in (filters, "format=nv12,hwupload") if p),
+                 "-c:v", encoder, "-rc_mode", "VBR", "-b:v", "8M", "-maxrate", "12M"])
+    vf = ["-vf", filters] if filters else []
+    return [], [*vf, "-c:v", encoder, "-preset", "10", "-crf", "35", "-pix_fmt", "yuv420p"]
+
+
 def h264_vf_args(encoder: str, filters: str, **kwargs) -> tuple[list[str], list[str]]:
     """(arguments before -i, ``-vf`` plus codec arguments) for a plain filter chain."""
     before, tail, codec = h264_encode_args(encoder, **kwargs)

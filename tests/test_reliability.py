@@ -208,7 +208,7 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
             release = asyncio.Event()
             active = peak = calls = 0
 
-            async def convert(path, codec):
+            async def convert(path, vcodec, codec="h264"):
                 nonlocal active, peak, calls
                 calls += 1
                 active += 1
@@ -252,7 +252,7 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
             server._get_meta = mock.AsyncMock(return_value={"vcodec": "hevc"})
             entered = asyncio.Event()
 
-            async def convert(path, codec):
+            async def convert(path, vcodec, codec="h264"):
                 entered.set()
                 await asyncio.Event().wait()
 

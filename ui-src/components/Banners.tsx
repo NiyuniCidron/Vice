@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {useStore, type BannerId} from '../state/store';
-import {H264_SUPPORTED} from '../lib/env';
+import {AV1_SUPPORTED, H264_SUPPORTED} from '../lib/env';
 import {IconClose, IconWarning} from './Icons';
 import {t} from '../lib/i18n';
 import {needsGsrSetup} from './GsrSetup';
@@ -102,7 +102,9 @@ export function Banners() {
         </Banner>
       ) : null}
 
-      {!H264_SUPPORTED && showing('codec-h264') ? (
+      {/* Without H.264, Vice plays clips through AV1 previews; this is for
+          engines that decode neither. */}
+      {!H264_SUPPORTED && !AV1_SUPPORTED && showing('codec-h264') ? (
         <Banner tone="warning" onDismiss={dismiss('codec-h264')}>
           <strong>{t('banners.cannotPlay')}</strong>
           <span>{t('banners.cannotPlayHelp')}</span>

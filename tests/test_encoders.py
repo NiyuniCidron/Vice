@@ -160,6 +160,24 @@ class ArgumentTests(unittest.TestCase):
         _, video = encoders.h264_vf_args("libx264", "")
         self.assertNotIn("-vf", video)
 
+    def test_av1_preview_on_the_gpu_uploads_after_the_filters(self) -> None:
+        before, video = encoders.av1_preview_args("av1_vaapi", "pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        self.assertEqual(before, ["-vaapi_device", encoders.VAAPI_RENDER_NODE])
+        self.assertEqual(video[:2], ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload"])
+        self.assertNotIn("-pix_fmt", video)
+
+    def test_av1_preview_on_the_cpu_is_eight_bit_svt(self) -> None:
+        before, video = encoders.av1_preview_args("libsvtav1", "")
+        self.assertEqual(before, [])
+        self.assertNotIn("-vf", video)
+        self.assertEqual(video[video.index("-pix_fmt") + 1], "yuv420p")
+
+    def test_av1_preview_encoders_are_gpu_first_and_only_working_ones(self) -> None:
+        with mock.patch.object(encoders, "encoder_works",
+                               side_effect=lambda name: (name == "libsvtav1", "")):
+            self.assertEqual(encoders.av1_preview_encoders(), ["libsvtav1"])
+        self.assertEqual(encoders.AV1_PREVIEW_ENCODERS[0], "av1_vaapi")
+
 
 class EditorExportTests(unittest.TestCase):
     """The editor used to hardcode libx264, so every export failed on stock Fedora."""
