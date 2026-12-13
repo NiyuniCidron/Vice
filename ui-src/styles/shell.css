@@ -349,6 +349,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Toasts can carry a sentence or two of detail, so let it wrap inside the
+   island's max width instead of being cut off. */
+.island[data-wide] .island-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
 .island[data-wide] .island-title {
   font-size: 14px;
   font-weight: 600;
