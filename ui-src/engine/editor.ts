@@ -772,6 +772,11 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
     v._warmUntil = performance.now() + ED_WARM_MS;
     v.muted = true;
     void v.play().catch(() => {});
+    // Nothing else renders a paused editor, so park it when the window ends;
+    // otherwise it keeps playing behind a stopped clock.
+    window.setTimeout(() => {
+      if (mounted && !playing) renderPreviewFrame(false);
+    }, ED_WARM_MS + 20);
   }
 
   const warming = (v: PoolVideo) => Boolean(v._warmUntil && performance.now() < v._warmUntil);
