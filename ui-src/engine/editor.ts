@@ -772,6 +772,9 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
     v._warmUntil = performance.now() + ED_WARM_MS;
     v.muted = true;
     void v.play().catch(() => {});
+    // Park it when the window ends, whatever its role and whether or not
+    // anything renders: a paused editor never renders on its own.
+    window.setTimeout(() => settle(v), ED_WARM_MS + 20);
   }
 
   const warming = (v: PoolVideo) => Boolean(v._warmUntil && performance.now() < v._warmUntil);
