@@ -61,6 +61,15 @@ class AudioProjectTests(unittest.TestCase):
         cmd = build_export_cmd(normalized, self.sources, Path('out.mp4'))
         self.assertNotIn('[0:a:', cmd[cmd.index('-filter_complex') + 1])
 
+    def test_without_libx264_the_export_uses_openh264(self):
+        """Fedora's stock ffmpeg has no libx264, so every export failed there."""
+        normalized, errors = validate_project(project(), self.sources)
+        self.assertEqual(errors, [])
+        cmd = build_export_cmd(normalized, self.sources, Path('out.mp4'), x264=False)
+        self.assertEqual(cmd[cmd.index('-c:v') + 1], 'libopenh264')
+        self.assertNotIn('-crf', cmd)
+        self.assertEqual(cmd.count('-pix_fmt'), 1)
+
     def test_old_audio_items_still_select_first_stream_at_full_volume(self):
         raw = project()
         for key in ('audioStream', 'volume', 'muted'):

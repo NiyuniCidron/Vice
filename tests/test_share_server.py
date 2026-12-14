@@ -874,7 +874,7 @@ class PreviewProxyTests(unittest.IsolatedAsyncioTestCase):
             captured.clear()
             with tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"), \
-                    mock.patch.object(share_mod, "_available_encoders", return_value=installed), \
+                    mock.patch("vice.recorder._available_encoders", return_value=installed), \
                     mock.patch("asyncio.create_subprocess_exec", fake_exec):
                 src = Path(tmp) / "Vice_Clip_1.mkv"
                 src.write_bytes(b"not-a-real-mkv")
@@ -1014,8 +1014,8 @@ class DiscordCopyTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "Vice_Clip_1.mkv"
             src.write_bytes(b"not-a-real-mkv")
-            with mock.patch.object(share_mod, "_available_encoders",
-                                   return_value={"libopenh264", "mpeg4"}), \
+            with mock.patch("vice.recorder._available_encoders",
+                            return_value={"libopenh264", "mpeg4"}), \
                     mock.patch("asyncio.create_subprocess_exec") as spawn:
                 with self.assertRaisesRegex(share_mod.DiscordNeedsX264, "libx264"):
                     await share_mod._make_discord_copy(src, 10)
@@ -1661,7 +1661,15 @@ class TrimEncoderTests(unittest.IsolatedAsyncioTestCase):
         # ffmpeg -encoders failing is no opinion, not "nothing is available".
         self.assertEqual(
             self._candidates("hevc", set(), nvidia=True),
-            ["hevc_nvenc", "hevc_vaapi", "libx265", "libx264"],
+            ["hevc_nvenc", "hevc_vaapi", "libx265", "libx264", "libopenh264"],
+        )
+
+    def test_without_libx264_openh264_is_the_last_resort(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, and its Mesa refuses VAAPI
+        H.264, so a trim of an H.264 clip there had nothing that worked."""
+        self.assertEqual(
+            self._candidates("", {"h264_vaapi", "libopenh264"}, nvidia=False),
+            ["h264_vaapi", "libopenh264"],
         )
 
     def test_the_encoder_that_worked_is_tried_first_next_time(self) -> None:
@@ -2566,6 +2574,36 @@ class EditorApiTests(unittest.IsolatedAsyncioTestCase):
                         json={"project": project, "discord_optimized": discord}) as resp:
                     self.assertEqual(resp.status, 200)
                 self.assertEqual(start.call_args.kwargs["max_bytes"], expected)
+
+    async def test_without_libx264_exports_use_openh264_but_not_for_discord(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, so every export failed there.
+        OpenH264 cannot hold a size, so a Discord export is refused instead."""
+        import vice.share as share_mod
+        clip = self.output_dir / "Vice_Clip_1.mp4"
+        clip.write_bytes(b"not-a-real-mp4")
+        self.server.add_clip(clip)
+        self.server._meta["Vice_Clip_1"] = {"duration": 10, "width": 1920,
+                                            "height": 1080, "audio_streams": 1}
+        project = self._project([
+            {"id": "i1", "kind": "clip", "trackId": "V1",
+             "clipId": "Vice_Clip_1", "start": 0, "dur": 10, "offset": 0},
+        ])
+        with mock.patch.object(share_mod, "libx264_available", return_value=False), \
+                mock.patch.object(self.server._exports, "start") as start:
+            async with self.client.post(f"{self.base}/api/editor/export",
+                                        json={"project": project}) as resp:
+                self.assertEqual(resp.status, 200)
+            cmd = start.call_args.args[1]
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "libopenh264")
+            start.reset_mock()
+            async with self.client.post(f"{self.base}/api/editor/export", json={
+                    "project": project, "discord_optimized": True}) as resp:
+                self.assertEqual(resp.status, 400)
+                payload = await resp.json()
+            start.assert_not_called()
+        self.assertIn("libx264", payload["error"])
+        # Only the first, mocked, export left its work folder behind.
+        self.assertEqual(len(list(share_mod.EXPORT_WORK_DIR.glob("*"))), 1)
 
     async def test_cancel_of_unknown_job_is_404(self) -> None:
         async with self.client.post(

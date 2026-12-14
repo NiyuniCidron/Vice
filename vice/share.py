@@ -52,8 +52,8 @@ from .editor import (DISCORD_MAX_BYTES, DISCORD_MAX_MB, DiscordTooLarge, EditorP
 from .media import communicate_with_timeout, probe_media, probe_media_detailed
 from .playlists import (IMAGE_PREFIX, PlaylistStore, build_tag_index,
                         image_slug)
-from .recorder import (IMAGE_EXTS, KEEP_ALL_STREAMS, _available_encoders,
-                       _is_nvidia, filename_tag, list_display_options,
+from .recorder import (IMAGE_EXTS, KEEP_ALL_STREAMS, OPENH264_ARGS, _available_encoders,
+                       _is_nvidia, filename_tag, libx264_available, list_display_options,
                        list_gsr_audio_sources, next_image_path,
                        slugify_clip_name)
 from .config import discord_size
@@ -486,11 +486,12 @@ async def copy_image_to_clipboard(path: Path) -> tuple[bool, str]:
 # Software is last on every row, so a machine with no usable hardware encoder
 # behaves exactly the way it always has.
 _TRIM_ENCODERS = {
-    "hevc": ("hevc_nvenc", "hevc_vaapi", "libx265", "libx264"),
-    "h265": ("hevc_nvenc", "hevc_vaapi", "libx265", "libx264"),
-    "av1":  ("av1_nvenc", "av1_vaapi", "libsvtav1", "libx264"),
+    "hevc": ("hevc_nvenc", "hevc_vaapi", "libx265", "libx264", "libopenh264"),
+    "h265": ("hevc_nvenc", "hevc_vaapi", "libx265", "libx264", "libopenh264"),
+    "av1":  ("av1_nvenc", "av1_vaapi", "libsvtav1", "libx264", "libopenh264"),
 }
-_TRIM_ENCODERS_DEFAULT = ("h264_nvenc", "h264_vaapi", "libx264")
+# OpenH264 last everywhere: Fedora's stock ffmpeg has no libx264.
+_TRIM_ENCODERS_DEFAULT = ("h264_nvenc", "h264_vaapi", "libx264", "libopenh264")
 _VAAPI_RENDER_NODE = "/dev/dri/renderD128"
 
 _trim_encoder_cache: dict[str, list[str]] = {}
@@ -553,6 +554,8 @@ def _trim_encoder_args(encoder: str,
                  "-c:a", "copy"])
     if encoder == "libsvtav1":
         return [], ["-c:v", encoder, "-crf", "30", *cap, "-preset", "8", "-c:a", "copy"]
+    if encoder == "libopenh264":
+        return [], [*OPENH264_ARGS, "-pix_fmt", "yuv420p", "-c:a", "copy"]
     crf = "23" if encoder == "libx265" else "20"
     return [], ["-c:v", encoder, "-preset", "veryfast", "-crf", crf, *cap, "-c:a", "copy"]
 
@@ -745,13 +748,11 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
 
     PROXY_DIR.mkdir(parents=True, exist_ok=True)
     tmp = proxy.with_suffix(".mp4.tmp")
-    # Fedora's stock ffmpeg (ffmpeg-free) has no libx264, only OpenH264. It
-    # has no constant-quality mode, so it gets a generous bitrate instead.
-    installed = await asyncio.to_thread(_available_encoders)
-    if "libx264" in installed or not installed:
+    # Fedora's stock ffmpeg (ffmpeg-free) has no libx264, only OpenH264.
+    if await asyncio.to_thread(libx264_available):
         video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
     else:
-        video = ["-c:v", "libopenh264", "-rc_mode", "bitrate", "-b:v", "8M", "-maxrate", "12M"]
+        video = OPENH264_ARGS
     # Same duration and fps as the source so trim in/out points map 1:1 to the
     # original file, which is what the trim endpoint actually cuts.
     cmd = [
@@ -798,6 +799,10 @@ class DiscordNeedsX264(Exception):
     """This ffmpeg has no encoder that can hold a Discord copy under its cap."""
 
 
+NEEDS_X264 = ("Discord copies need an ffmpeg built with libx264 (on Fedora, "
+              "the one from RPM Fusion).")
+
+
 async def _make_discord_copy(path: Path, duration: float,
                             audio_streams: int = 1, vcodec: str = "",
                             max_mb: int = DISCORD_MAX_MB) -> Optional[Path]:
@@ -833,11 +838,8 @@ async def _make_discord_copy(path: Path, duration: float,
     # Fedora's stock ffmpeg (ffmpeg-free) has no libx264. Its OpenH264 cannot
     # hold a bitrate without dropping frames, so it cannot make a copy that
     # reliably fits the cap: say what is missing instead of failing blind.
-    installed = await asyncio.to_thread(_available_encoders)
-    if installed and "libx264" not in installed:
-        raise DiscordNeedsX264(
-            "Discord copies need an ffmpeg built with libx264 (on Fedora, "
-            "the one from RPM Fusion).")
+    if not await asyncio.to_thread(libx264_available):
+        raise DiscordNeedsX264(NEEDS_X264)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".mp4.tmp")
@@ -2871,6 +2873,11 @@ class ShareServer:
                 {"ok": False, "error": "a file with that name already exists"},
                 status=400)
 
+        # OpenH264 cannot hold a size, so only libx264 makes a Discord export.
+        x264 = await asyncio.to_thread(libx264_available)
+        if body.get("discord_optimized") and not x264:
+            return web.json_response({"ok": False, "error": NEEDS_X264}, status=400)
+
         job_id = f"exp-{int(datetime.now().timestamp() * 1000)}"
         work = EXPORT_WORK_DIR / job_id
         work.mkdir(parents=True, exist_ok=True)
@@ -2891,7 +2898,8 @@ class ShareServer:
                                    text_dir=work,
                                    discord_optimized=discord_optimized,
                                    key_burn=key_burn,
-                                   discord_max_mb=self._discord_max_mb())
+                                   discord_max_mb=self._discord_max_mb(),
+                                   x264=x264)
         except DiscordTooLarge as exc:
             shutil.rmtree(work, ignore_errors=True)
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
