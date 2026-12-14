@@ -105,6 +105,8 @@ export interface Status {
   /** Set when Game Capture cannot pin a window here: GSR only does it on X11. */
   window_capture_unavailable?: 'wayland' | null;
   codec_fallback: boolean;
+  /** Whether ffmpeg, ffprobe and libx264 are here. Null until the daemon has checked. */
+  media_tools?: MediaTools | null;
   /** Where clips land. Absent when the drive could not be measured. */
   disk?: {free: number; total: number} | null;
   update?: UpdateInfo | null;
@@ -112,6 +114,13 @@ export interface Status {
   /** Where Vice runs; nothing switches on it yet beyond the Flatpak setup. */
   platform?: PlatformInfo | null;
   voice?: VoiceState | null;
+}
+
+export interface MediaTools {
+  ffmpeg: boolean;
+  ffprobe: boolean;
+  /** Without it exports use OpenH264 and Discord copies are refused. */
+  libx264: boolean;
 }
 
 export interface VoiceState {

@@ -619,3 +619,28 @@ class DesktopEnvironmentKeyTests(unittest.TestCase):
             line = text.split("PassEnvironment=")[1].split("\n")[0].split()
             self.assertIn("KDE_SESSION_VERSION", line)
             self.assertIn("XAUTHORITY", line)
+
+
+class MediaToolsTests(unittest.TestCase):
+    """The banner and vice doctor say when ffmpeg, ffprobe or libx264 is
+    missing, the same way on every distribution."""
+
+    def _tools(self, *, which: bool = True, x264: bool = False) -> dict:
+        import vice.main as main_mod
+        with mock.patch.object(main_mod.shutil, "which",
+                               return_value="/usr/bin/ffmpeg" if which else None), \
+                mock.patch.object(main_mod, "libx264_available", return_value=x264):
+            return main_mod._media_tools()
+
+    def test_reports_libx264(self) -> None:
+        self.assertEqual(self._tools(x264=False),
+                         {"ffmpeg": True, "ffprobe": True, "libx264": False})
+        self.assertTrue(self._tools(x264=True)["libx264"])
+
+    def test_without_ffmpeg_libx264_is_not_probed(self) -> None:
+        import vice.main as main_mod
+        with mock.patch.object(main_mod.shutil, "which", return_value=None), \
+                mock.patch.object(main_mod, "libx264_available") as probe:
+            tools = main_mod._media_tools()
+        probe.assert_not_called()
+        self.assertEqual(tools, {"ffmpeg": False, "ffprobe": False, "libx264": False})

@@ -165,7 +165,11 @@
     "notRecordingHelp": "O Vice está tentando novamente por conta própria. Se for um problema de codificador, um reinício após uma atualização de driver geralmente resolve o problema, ou então escolha um codificador diferente em Configurações > Gravação.",
     "cpuFallbackHelp": "O codificador da GPU não estava abrindo, então o Vice usou o codificador da CPU no lugar para continuar clipando. O que afeta a performance de jogos. Isto normalmente ocorre quando um driver exige um reinício após uma atualização. O Vice sempre tenta a GPU primeiro ao iniciar, então, assim que a situação do driver se resolver, o Vice volta ao normal sozinho.",
     "codecFallbackHelp": "Sua GPU não codifica para o codec escolhido em Configurações > Gravação, então o gpu-screen-recorder escolheu por conta um que ele consegue lidar. As gravações seguem ocorrendo na GPU e os clipes não serão afetados. Escolher um codificador diferente nas configurações deve resolver este aviso. H.264 em particular é limitado até 4096 pixels de largura na NVIDIA, então HEVC ou AV1 são as opções corretas em um monitor grande.",
-    "cannotPlayHelp": "A build de Qt WebEngine instalada não possui um decodificador H.264. As gravações ainda funcionarão, e os clipes abrirão normalmente no reprodutor do seu sistema. Para corrigir a reprodução dentro do app, instale o pacote WebEngine da sua distro e reinstale o Vice:"
+    "cannotPlayHelp": "A build de Qt WebEngine instalada não possui um decodificador H.264. As gravações ainda funcionarão, e os clipes abrirão normalmente no reprodutor do seu sistema. Para corrigir a reprodução dentro do app, instale o pacote WebEngine da sua distro e reinstale o Vice:",
+    "ffmpegMissing": "O ffmpeg não está instalado.",
+    "ffmpegMissingHelp": "O Vice precisa do ffmpeg e do ffprobe para salvar, cortar, exportar e compartilhar clipes. Instale o ffmpeg pelo seu gerenciador de pacotes e reinicie o Vice.",
+    "h264Limited": "Este ffmpeg não tem libx264, então as cópias para o Discord ficam desativadas e as exportações ficam menos nítidas.",
+    "h264LimitedHelp": "Instale uma versão do ffmpeg que inclua libx264 e reinicie o Vice. vice doctor em um terminal mostra o que o Vice encontrou."
   },
   "island": {
     "cannotReach": "Não foi possível comunicar com o daemon",

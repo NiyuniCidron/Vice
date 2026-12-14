@@ -188,7 +188,11 @@
     "cannotPlayHelp": "La version installée de Qt WebEngine n'a pas de décodeur H.264. L'enregistrement fonctionne toujours, et les clips s'ouvrent normalement dans ton lecteur système. Pour réparer la lecture dans l'application, installe le paquet WebEngine de ta distribution puis réinstalle Vice :",
     "cpuFallbackNvencApi": "Ton pilote NVIDIA prend en charge NVENC {driver}, mais la version de FFmpeg installée nécessite {required} : l'encodeur GPU ne peut donc pas démarrer. Cela peut faire baisser le nombre d'images par seconde en jeu, et redémarrer ne résoudra pas le problème. Pour réutiliser le GPU, il faut un pilote NVIDIA plus récent ou, si ta carte ne reçoit plus de nouveaux pilotes, une version de FFmpeg conçue pour NVENC {driver}.",
     "nvencUseFlatpak": "La version Flatpak de gpu-screen-recorder est installée et fonctionne avec ce pilote : sélectionne-la dans Réglages, Enregistrement.",
-    "nvencGetFlatpak": "La version Flatpak de gpu-screen-recorder fonctionne avec ce pilote. Installe-la avec {command}, puis sélectionne-la dans Réglages, Enregistrement."
+    "nvencGetFlatpak": "La version Flatpak de gpu-screen-recorder fonctionne avec ce pilote. Installe-la avec {command}, puis sélectionne-la dans Réglages, Enregistrement.",
+    "ffmpegMissing": "ffmpeg n'est pas installé.",
+    "ffmpegMissingHelp": "Vice a besoin de ffmpeg et ffprobe pour enregistrer, couper, exporter et partager des clips. Installe ffmpeg avec ton gestionnaire de paquets, puis redémarre Vice.",
+    "h264Limited": "Ce ffmpeg n'a pas libx264 : les copies pour Discord sont désactivées et les exports sont moins nets.",
+    "h264LimitedHelp": "Installe une version de ffmpeg qui inclut libx264, puis redémarre Vice. vice doctor dans un terminal indique ce que Vice a trouvé."
   },
   "island": {
     "cannotReach": "Impossible de joindre le daemon",

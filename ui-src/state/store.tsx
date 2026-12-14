@@ -42,7 +42,7 @@ export interface StatusEvent {
 
 export const CUSTOM_ACCENT_KEY = 'vice-custom-accent';
 
-export type BannerId = 'recorder' | 'cpu' | 'codec-gpu' | 'codec-h264';
+export type BannerId = 'recorder' | 'cpu' | 'codec-gpu' | 'codec-h264' | 'h264-encoder';
 
 interface State {
   ready: boolean;
