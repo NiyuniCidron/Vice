@@ -856,6 +856,32 @@ class PreviewProxyTests(unittest.IsolatedAsyncioTestCase):
                 proxy = await share_mod._make_preview_proxy(Path(tmp) / "x.mp4", "h264")
                 self.assertIsNone(proxy)
 
+    async def test_without_libx264_the_proxy_uses_openh264(self) -> None:
+        """Fedora's stock ffmpeg (ffmpeg-free) has no libx264, so every
+        preview proxy failed there with "Unknown encoder"."""
+        import vice.share as share_mod
+        captured: list = []
+
+        async def fake_exec(*cmd, **_kwargs):
+            captured.append(list(cmd))
+            Path(cmd[-1]).write_bytes(b"encoded")
+            return DiscordCopyTests._FakeProc()
+
+        # An empty probe is no opinion, so it keeps libx264 as always.
+        for installed, want in (({"libopenh264", "mpeg4"}, "libopenh264"),
+                                ({"libx264", "libopenh264"}, "libx264"),
+                                (set(), "libx264")):
+            captured.clear()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"), \
+                    mock.patch.object(share_mod, "_available_encoders", return_value=installed), \
+                    mock.patch("asyncio.create_subprocess_exec", fake_exec):
+                src = Path(tmp) / "Vice_Clip_1.mkv"
+                src.write_bytes(b"not-a-real-mkv")
+                self.assertIsNotNone(await share_mod._make_preview_proxy(src, "hevc"))
+            cmd = captured[0]
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], want, installed)
+
     def test_purge_removes_cached_proxy(self) -> None:
         import vice.share as share_mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -980,6 +1006,21 @@ class DiscordCopyTests(unittest.IsolatedAsyncioTestCase):
                     await share_mod._make_discord_copy(src, 450, 6)
             self.assertEqual(len(captured), 1)
             self.assertEqual(src.read_bytes(), b"not-a-real-mkv")
+
+    async def test_without_libx264_the_copy_is_refused_with_the_reason(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, and its OpenH264 cannot hold
+        a bitrate without dropping frames, so no copy is attempted."""
+        import vice.share as share_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "Vice_Clip_1.mkv"
+            src.write_bytes(b"not-a-real-mkv")
+            with mock.patch.object(share_mod, "_available_encoders",
+                                   return_value={"libopenh264", "mpeg4"}), \
+                    mock.patch("asyncio.create_subprocess_exec") as spawn:
+                with self.assertRaisesRegex(share_mod.DiscordNeedsX264, "libx264"):
+                    await share_mod._make_discord_copy(src, 10)
+                spawn.assert_not_called()
+            self.assertFalse((Path(tmp) / share_mod.DISCORD_SUBDIR).exists())
 
     async def test_an_oversized_encode_is_neither_served_nor_cached(self) -> None:
         """The budget aims at the cap, single-pass ABR does not promise it."""

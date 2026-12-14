@@ -745,6 +745,13 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
 
     PROXY_DIR.mkdir(parents=True, exist_ok=True)
     tmp = proxy.with_suffix(".mp4.tmp")
+    # Fedora's stock ffmpeg (ffmpeg-free) has no libx264, only OpenH264. It
+    # has no constant-quality mode, so it gets a generous bitrate instead.
+    installed = await asyncio.to_thread(_available_encoders)
+    if "libx264" in installed or not installed:
+        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+    else:
+        video = ["-c:v", "libopenh264", "-rc_mode", "bitrate", "-b:v", "8M", "-maxrate", "12M"]
     # Same duration and fps as the source so trim in/out points map 1:1 to the
     # original file, which is what the trim endpoint actually cuts.
     cmd = [
@@ -752,7 +759,7 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
         "-threads", "2", "-filter_threads", "1",
         "-i", str(path),
         "-map", "0:v:0?", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        *video,
         "-threads:v", "2",
         "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k",
@@ -787,6 +794,10 @@ async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
 _DISCORD_TIMEOUT = 600
 
 
+class DiscordNeedsX264(Exception):
+    """This ffmpeg has no encoder that can hold a Discord copy under its cap."""
+
+
 async def _make_discord_copy(path: Path, duration: float,
                             audio_streams: int = 1, vcodec: str = "",
                             max_mb: int = DISCORD_MAX_MB) -> Optional[Path]:
@@ -794,7 +805,8 @@ async def _make_discord_copy(path: Path, duration: float,
 
     The source itself when it is already an H.264 MP4 that fits, a cached
     H.264 transcode otherwise, and None when the transcode fails. Raises
-    DiscordTooLarge when no bitrate fits the clip under the cap. Same bitrate
+    DiscordTooLarge when no bitrate fits the clip under the cap, and
+    DiscordNeedsX264 when this ffmpeg has no libx264. Same bitrate
     budget as the editor's "optimize for Discord" export, so the two produce
     comparable files.
 
@@ -817,6 +829,15 @@ async def _make_discord_copy(path: Path, duration: float,
         return out
 
     video_kbps, audio_kbps = discord_bitrates(duration, audio_streams, max_mb)
+
+    # Fedora's stock ffmpeg (ffmpeg-free) has no libx264. Its OpenH264 cannot
+    # hold a bitrate without dropping frames, so it cannot make a copy that
+    # reliably fits the cap: say what is missing instead of failing blind.
+    installed = await asyncio.to_thread(_available_encoders)
+    if installed and "libx264" not in installed:
+        raise DiscordNeedsX264(
+            "Discord copies need an ffmpeg built with libx264 (on Fedora, "
+            "the one from RPM Fusion).")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".mp4.tmp")
@@ -1939,7 +1960,8 @@ class ShareServer:
     async def _prepare_discord_copy(self, slug: str, path: Path) -> Optional[Path]:
         """The clip's Discord-sized file, transcoding it once if needed.
 
-        Raises DiscordTooLarge when the clip cannot fit the cap at all.
+        Raises DiscordTooLarge when the clip cannot fit the cap at all, and
+        DiscordNeedsX264 when this ffmpeg has no libx264.
         """
         if self._proxy_stopping:
             raise web.HTTPServiceUnavailable()
@@ -2361,7 +2383,7 @@ class ShareServer:
         if req.query.get("discord") == "1":
             try:
                 copy_path = await self._prepare_discord_copy(slug, path)
-            except DiscordTooLarge as exc:
+            except (DiscordTooLarge, DiscordNeedsX264) as exc:
                 return web.json_response({"ok": False, "error": str(exc)})
             if copy_path is None or not copy_path.exists():
                 return web.json_response(
@@ -2434,7 +2456,7 @@ class ShareServer:
             raise web.HTTPNotFound()
         try:
             copy_path = await self._prepare_discord_copy(slug, path)
-        except DiscordTooLarge as exc:
+        except (DiscordTooLarge, DiscordNeedsX264) as exc:
             return web.json_response({"ok": False, "error": str(exc)})
         if copy_path is None or not copy_path.exists():
             return web.json_response(
