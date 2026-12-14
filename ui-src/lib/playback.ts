@@ -1,16 +1,33 @@
 import {useEffect, useState, type RefObject} from 'react';
 
-import {H264_SUPPORTED, HEVC_SUPPORTED, nativeLog} from './env';
+import {AV1_SUPPORTED, H264_SUPPORTED, HEVC_SUPPORTED, nativeLog} from './env';
 import type {Clip} from './types';
 import {t} from './i18n';
 
 /**
- * True when a clip is H.265 and this engine cannot decode it, so playback has
- * to go through the daemon's H.264 preview proxy.
+ * The codec the daemon should make previews in: H.264 where this engine
+ * decodes it, AV1 where only that works (stock Fedora), or null when neither
+ * does and no preview would help.
+ */
+export function proxyCodec(): 'h264' | 'av1' | null {
+  if (H264_SUPPORTED) return 'h264';
+  if (AV1_SUPPORTED) return 'av1';
+  return null;
+}
+
+/**
+ * True when this engine cannot decode a clip's codec and a preview in one it
+ * can is available, so playback has to go through the daemon's proxy.
  */
 export function clipNeedsProxy(clip: Clip | null | undefined): boolean {
   const codec = (clip?.vcodec ?? '').toLowerCase();
-  return (codec === 'hevc' || codec === 'h265') && !HEVC_SUPPORTED;
+  const playable =
+    codec === 'h264' || codec === 'avc1'
+      ? H264_SUPPORTED
+      : codec === 'hevc' || codec === 'h265'
+        ? HEVC_SUPPORTED
+        : true;
+  return !playable && proxyCodec() !== null;
 }
 
 /**
@@ -20,7 +37,9 @@ export function clipNeedsProxy(clip: Clip | null | undefined): boolean {
  */
 export function playbackUrl(clip: Clip | null | undefined): string {
   if (!clip?.video_url) return '';
-  return clipNeedsProxy(clip) ? `${clip.video_url}&proxy=1` : clip.video_url;
+  if (!clipNeedsProxy(clip)) return clip.video_url;
+  // proxy=1 is the H.264 preview, proxy=av1 the AV1 one.
+  return `${clip.video_url}&${proxyCodec() === 'av1' ? 'proxy=av1' : 'proxy=1'}`;
 }
 
 /** Frame-accurate enough for a scrub, and cheap on engines that offer it. */
@@ -60,7 +79,7 @@ function mediaErrorName(err: MediaError | null): string {
 }
 
 export function videoFailureMessage(): string {
-  return H264_SUPPORTED
+  return H264_SUPPORTED || AV1_SUPPORTED
     ? t('viewer.playbackFailed')
     : t('viewer.noH264Decoder');
 }
@@ -91,7 +110,7 @@ export function useVideoFailure(
     // makes a playback report diagnosable from the reporter's machine.
     const report = (why: string) =>
       nativeLog(
-        `video failed: ${why} h264=${H264_SUPPORTED} hevc=${HEVC_SUPPORTED} ` +
+        `video failed: ${why} h264=${H264_SUPPORTED} hevc=${HEVC_SUPPORTED} av1=${AV1_SUPPORTED} ` +
           `src=${(video.currentSrc || '').slice(-80)}`,
       );
     const onError = () => {

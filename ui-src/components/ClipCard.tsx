@@ -4,8 +4,8 @@ import {endClipDrag, startClipDrag} from '../lib/clipDrag';
 import {formatBytes, formatDuration} from '../lib/format';
 import {clipTitle, type Clip} from '../lib/types';
 import {api} from '../lib/api';
-import {H264_SUPPORTED} from '../lib/env';
-import {clipNeedsProxy, playbackUrl} from '../lib/playback';
+import {AV1_SUPPORTED, H264_SUPPORTED} from '../lib/env';
+import {clipNeedsProxy, playbackUrl, proxyCodec} from '../lib/playback';
 import {t} from '../lib/i18n';
 import {IconChevronDown} from './Icons';
 import {InlineRename} from './InlineRename';
@@ -61,7 +61,7 @@ export function ClipCard({
   };
 
   const broken = clip.unreadable;
-  const canPreview = H264_SUPPORTED && !broken && !previewFailed && Boolean(clip.thumb_url);
+  const canPreview = (H264_SUPPORTED || AV1_SUPPORTED) && !broken && !previewFailed && Boolean(clip.thumb_url);
 
   useEffect(() => () => window.clearTimeout(releaseTimer.current), []);
 
@@ -277,7 +277,7 @@ function PreviewStatus({clip}: {clip: Clip}) {
       aria-label={t('card.previewPrepare')}
       onClick={e => {
         e.stopPropagation();
-        void api.prepareClipPreview(clip.slug).catch(err => console.debug('Preparing the preview failed', err));
+        void api.prepareClipPreview(clip.slug, proxyCodec() ?? 'h264').catch(err => console.debug('Preparing the preview failed', err));
       }}>
       <span className="clip-preview-ring" aria-hidden="true" />
     </button>

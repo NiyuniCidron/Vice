@@ -68,7 +68,8 @@ export const api = {
   previewSound: (pack: string, sound = 'clip') => post<{ok: boolean}>('/api/sounds/preview', {pack, sound}),
   /** Plays the user's own sound file; `problem` says why it did not play. */
   trySound: (path: string) => post<{ok: boolean; problem: string}>('/api/sounds/try', {path}),
-  prepareClipPreview: (slug: string) => post<{ok: boolean}>(`/api/clips/${enc(slug)}/prepare-preview`),
+  prepareClipPreview: (slug: string, codec: 'h264' | 'av1') =>
+    post<{ok: boolean}>(`/api/clips/${enc(slug)}/prepare-preview?codec=${codec}`),
   revealClip: (slug: string) => post<void>(`/api/clips/${enc(slug)}/reveal`),
   openClip: (slug: string) => post<void>(`/api/clips/${enc(slug)}/open`),
   /**

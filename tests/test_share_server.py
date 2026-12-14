@@ -849,6 +849,37 @@ class PreviewProxyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(again, proxy)
                 self.assertEqual(again.stat().st_mtime_ns, mtime)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg not installed")
+    async def test_h264_source_gets_an_av1_proxy_when_asked(self) -> None:
+        # A window that cannot decode H.264 (stock Fedora QtWebEngine) asks
+        # for AV1; the H.264 source itself must then be converted. Without a
+        # GPU that takes AV1 here, this also covers falling through to SVT-AV1.
+        import vice.share as share_mod
+        if "libsvtav1" not in share_mod._available_encoders():
+            self.skipTest("this ffmpeg has no libsvtav1")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Vice_Clip_1.mp4"
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "testsrc=size=321x241:rate=30:duration=1",
+                 "-c:v", "mpeg4", "-y", str(src)], check=True,
+            )
+            with mock.patch.object(share_mod, "PROXY_DIR", root / "proxies"):
+                proxy = await share_mod._make_preview_proxy(src, "h264", "av1")
+                self.assertIsNotNone(proxy)
+                self.assertEqual(proxy, share_mod._proxy_path(src, "av1"))
+                self.assertNotEqual(proxy, share_mod._proxy_path(src))
+                self.assertEqual(self._vcodec(proxy), "av1")
+
+    async def test_av1_and_vp9_sources_never_get_an_av1_proxy(self) -> None:
+        import vice.share as share_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"):
+                for vcodec in ("av1", "vp9", "vp8"):
+                    self.assertIsNone(await share_mod._make_preview_proxy(
+                        Path(tmp) / "x.mp4", vcodec, "av1"))
+
     async def test_h264_source_never_gets_a_proxy(self) -> None:
         import vice.share as share_mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -1431,10 +1462,10 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
         release = asyncio.Event()
         seen = []
 
-        async def make(path, vcodec):
+        async def make(path, vcodec, codec="h264"):
             seen.append(state())
             await release.wait()
-            proxy = _share._proxy_path(path)
+            proxy = _share._proxy_path(path, codec)
             proxy.write_bytes(b"proxy")
             return proxy
 
@@ -1442,6 +1473,7 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(self.server, "_get_meta", new=mock.AsyncMock(return_value={})):
             req = mock.MagicMock()
             req.match_info = {"slug": "Vice_Clip_1"}
+            req.query = {}
             resp = await self.server._api_prepare_preview(req)
             self.assertTrue(json.loads(resp.text)["ok"])
             await asyncio.sleep(0)
@@ -1453,6 +1485,38 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["working"])
         self.assertEqual(state(), "ready")
         self.assertEqual(self.server._broadcast_clip.await_count, 2)
+
+    async def test_av1_preview_is_built_and_tracked_separately(self) -> None:
+        state = lambda: self.server._preview_state("Vice_Clip_1", self.clip)  # noqa: E731
+        calls = []
+
+        async def make(path, vcodec, codec="h264"):
+            calls.append(codec)
+            proxy = _share._proxy_path(path, codec)
+            proxy.write_bytes(b"proxy")
+            return proxy
+
+        # An H.264 preview on disk says nothing about the AV1 one.
+        _share._proxy_path(self.clip).write_bytes(b"h264")
+        with mock.patch.object(_share, "_make_preview_proxy", new=make), \
+                mock.patch.object(self.server, "_get_meta", new=mock.AsyncMock(return_value={})):
+            req = mock.MagicMock()
+            req.match_info = {"slug": "Vice_Clip_1"}
+            req.query = {"codec": "av1"}
+            await self.server._api_prepare_preview(req)
+            for _ in range(5):
+                await asyncio.sleep(0)
+        self.assertEqual(calls, ["av1"])
+        self.assertEqual(state(), "ready")
+        self.assertTrue(_share._proxy_path(self.clip, "av1").exists())
+
+    async def test_prepare_preview_rejects_unknown_codec(self) -> None:
+        req = mock.MagicMock()
+        req.match_info = {"slug": "Vice_Clip_1"}
+        req.query = {"codec": "hevc"}
+        from aiohttp import web
+        with self.assertRaises(web.HTTPBadRequest):
+            await self.server._api_prepare_preview(req)
 
     async def test_a_failed_build_goes_back_to_none(self) -> None:
         with mock.patch.object(_share, "_make_preview_proxy", new=mock.AsyncMock(return_value=None)), \
@@ -3468,7 +3532,19 @@ class ShareTokenTests(unittest.IsolatedAsyncioTestCase):
         token = _share_token(self.server, "Vice_Clip_1")
         with mock.patch.object(self.server, "_serve_preview_proxy") as proxy:
             self.assertEqual(await self._status(f"{self.public}/v/{token}?proxy=1"), 200)
+            self.assertEqual(await self._status(f"{self.public}/v/{token}?proxy=av1"), 200)
         proxy.assert_not_called()
+
+    async def test_the_app_can_ask_for_an_h264_or_av1_preview(self) -> None:
+        with mock.patch.object(self.server, "_serve_preview_proxy",
+                               new=mock.AsyncMock(return_value=None)) as proxy:
+            for query, codec in (("proxy=1", "h264"), ("proxy=av1", "av1")):
+                proxy.reset_mock()
+                self.assertEqual(await self._status(f"{self.local}/v/Vice_Clip_1?{query}"), 200)
+                self.assertEqual(proxy.await_args.args[2], codec)
+            proxy.reset_mock()
+            self.assertEqual(await self._status(f"{self.local}/v/Vice_Clip_1?proxy=hevc"), 200)
+            proxy.assert_not_awaited()
 
     async def test_a_probe_overtaken_by_a_rename_announces_nothing(self) -> None:
         # #246: saving a trim and renaming in the same dialog raced the probe

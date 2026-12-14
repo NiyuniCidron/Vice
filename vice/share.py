@@ -335,14 +335,20 @@ def _purge_slug_thumbs(slug: str, keep: frozenset[Path] = frozenset()) -> None:
             t.unlink(missing_ok=True)
 
 
-def _proxy_path(path: Path) -> Path:
-    """Cache path for a clip's H.264 preview, keyed by file identity so a trim
-    or a reused clip number naturally invalidates it (same idea as _thumb_path)."""
+PREVIEW_CODECS = ("h264", "av1")
+
+
+def _proxy_path(path: Path, codec: str = "h264") -> Path:
+    """Cache path for a clip's preview in *codec*, keyed by file identity so a
+    trim or a reused clip number naturally invalidates it (same idea as
+    _thumb_path)."""
     try:
         st = path.stat()
         key = f"{path.stem}_{st.st_size}_{st.st_mtime_ns}"
     except OSError:
         key = path.stem
+    if codec == "av1":
+        return PROXY_DIR / f"{key}_av1.mp4"
     # Invalidate previews made before the eight-bit playback fix (#172).
     return PROXY_DIR / f"{key}_v2.mp4"
 
@@ -359,7 +365,8 @@ def _purge_slug_proxies(slug: str, keep: frozenset[Path] = frozenset()) -> None:
 def _current_cache_files(path: Path) -> list[Path]:
     """The thumbnail and previews already made for this exact file version."""
     proxy = _proxy_path(path)
-    found = [_thumb_path(path), proxy, *PROXY_DIR.glob(f"{glob.escape(proxy.stem)}_audio_*.m4a")]
+    found = [_thumb_path(path), proxy, _proxy_path(path, "av1"),
+             *PROXY_DIR.glob(f"{glob.escape(proxy.stem)}_audio_*.m4a")]
     return [p for p in found if p.exists()]
 
 
@@ -439,6 +446,9 @@ def _purge_clip_discord(path: Optional[Path]) -> None:
 
 # WebEngine plays these without help; anything else gets an H.264 preview proxy.
 _WEB_PLAYABLE_VCODECS = {"h264", "avc1", "vp8", "vp9", "av1"}
+# Where the window cannot decode H.264 (stock Fedora), previews are AV1, and
+# only these sources play without one.
+_AV1_WINDOW_PLAYABLE_VCODECS = {"vp8", "vp9", "av1"}
 
 _IMAGE_MIME = {
     ".png":  "image/png",
@@ -736,52 +746,68 @@ async def _trim_result_problem(path: Path) -> str:
 _PREVIEW_TIMEOUT = 300
 
 
-async def _make_preview_proxy(path: Path, vcodec: str) -> Optional[Path]:
-    """Return an H.264 copy of *path* for in-app playback, transcoding once and
-    caching it. Returns None when the source is already web-playable or the
-    transcode fails, so the caller can just serve the original."""
-    if vcodec and vcodec in _WEB_PLAYABLE_VCODECS:
+async def _make_preview_proxy(path: Path, vcodec: str, codec: str = "h264") -> Optional[Path]:
+    """Return a *codec* (H.264 or AV1) copy of *path* for in-app playback,
+    transcoding once and caching it. Returns None when the source already
+    plays in a window that decodes *codec*, or the transcode fails, so the
+    caller can just serve the original. The UI asks for AV1 when its engine
+    cannot decode H.264, which is stock Fedora's QtWebEngine."""
+    playable = _AV1_WINDOW_PLAYABLE_VCODECS if codec == "av1" else _WEB_PLAYABLE_VCODECS
+    if vcodec and vcodec in playable:
         return None
-    proxy = _proxy_path(path)
+    proxy = _proxy_path(path, codec)
     if proxy.exists() and proxy.stat().st_size > 0:
         return proxy
 
     PROXY_DIR.mkdir(parents=True, exist_ok=True)
     tmp = proxy.with_suffix(".mp4.tmp")
-    # Fedora's stock ffmpeg (ffmpeg-free) has no libx264, only OpenH264.
-    if await asyncio.to_thread(libx264_available):
-        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+    pad = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+    # (arguments before -i, video arguments), tried in order.
+    if codec == "av1":
+        # On the GPU where the driver encodes AV1, else SVT-AV1's fast preset.
+        # A preview only has to look right in the player.
+        attempts = [
+            (["-vaapi_device", _VAAPI_RENDER_NODE],
+             ["-vf", f"{pad},format=nv12,hwupload", "-c:v", "av1_vaapi",
+              "-rc_mode", "VBR", "-b:v", "8M", "-maxrate", "12M"]),
+            ([], ["-vf", pad, "-c:v", "libsvtav1", "-preset", "10", "-crf", "35",
+                  "-pix_fmt", "yuv420p"]),
+        ]
+    elif await asyncio.to_thread(libx264_available):
+        attempts = [([], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                          "-vf", pad, "-pix_fmt", "yuv420p"])]
     else:
-        video = OPENH264_ARGS
-    # Same duration and fps as the source so trim in/out points map 1:1 to the
-    # original file, which is what the trim endpoint actually cuts.
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-threads", "2", "-filter_threads", "1",
-        "-i", str(path),
-        "-map", "0:v:0?", "-map", "0:a?",
-        *video,
-        "-threads:v", "2",
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k",
-        "-movflags", "+faststart",
-        # The temp name ends in .tmp, so name the container explicitly.
-        "-f", "mp4",
-        "-y", str(tmp),
-    ]
+        # Fedora's stock ffmpeg (ffmpeg-free) has no libx264, only OpenH264.
+        attempts = [([], [*OPENH264_ARGS, "-vf", pad, "-pix_fmt", "yuv420p"])]
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await communicate_with_timeout(proc, timeout=_PREVIEW_TIMEOUT)
-        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-            log.warning("preview proxy for %s failed: %s", path.name,
-                        (stderr or b"").decode(errors="replace")[:200])
-            return None
-        tmp.replace(proxy)
-        return proxy
+        for before, video in attempts:
+            # Same duration and fps as the source so trim in/out points map
+            # 1:1 to the original file, which is what the trim endpoint cuts.
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-threads", "2", "-filter_threads", "1",
+                *before,
+                "-i", str(path),
+                "-map", "0:v:0?", "-map", "0:a?",
+                *video,
+                "-threads:v", "2",
+                "-c:a", "aac", "-b:a", "160k",
+                "-movflags", "+faststart",
+                # The temp name ends in .tmp, so name the container explicitly.
+                "-f", "mp4",
+                "-y", str(tmp),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await communicate_with_timeout(proc, timeout=_PREVIEW_TIMEOUT)
+            encoder = video[video.index("-c:v") + 1]
+            if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                log.warning("preview proxy for %s with %s failed: %s", path.name, encoder,
+                            (stderr or b"").decode(errors="replace")[:200])
+                continue
+            tmp.replace(proxy)
+            return proxy
+        return None
     except asyncio.TimeoutError:
         log.warning("preview proxy for %s timed out after %ss", path.name, _PREVIEW_TIMEOUT)
         return None
@@ -1196,6 +1222,9 @@ class ShareServer:
         self._proxy_stopping = False
         # Slug to how many requests are waiting on its preview being built.
         self._previews_building: dict[str, int] = {}
+        # The preview codec the window last asked for: AV1 where it cannot
+        # decode H.264. Card states report on that one.
+        self._preview_codec = "h264"
 
         self._tunnel_proc: Optional[asyncio.subprocess.Process] = None
         self._tunnel_task: Optional[asyncio.Task] = None
@@ -1867,13 +1896,16 @@ class ShareServer:
         if not path or not path.exists():
             raise web.HTTPNotFound()
 
-        # The UI asks for proxy=1 when the clip's codec (H.265) can't play in
-        # the native WebEngine. Serve a cached H.264 copy instead; the original
-        # is never touched. Falls through to the source if it's already
+        # The UI asks for a preview copy when the clip's codec can't play in
+        # the native WebEngine: proxy=1 for a cached H.264 copy (H.265
+        # sources), proxy=av1 for a cached AV1 copy (when the window can't
+        # decode H.264, as with Fedora's stock ffmpeg). The original is never
+        # touched. Falls through to the source if it's already
         # web-playable or the transcode fails. Local only: over a share link
         # it would let a stranger make this machine transcode on request.
-        if not public and req.query.get("proxy") == "1":
-            served = await self._serve_preview_proxy(slug, path)
+        proxy = req.query.get("proxy")
+        if not public and proxy in ("1", "av1"):
+            served = await self._serve_preview_proxy(slug, path, "av1" if proxy == "av1" else "h264")
             if served is not None:
                 return served
 
@@ -1892,10 +1924,12 @@ class ShareServer:
             },
         )
 
-    async def _ensure_preview(self, slug: str, path: Path) -> Optional[Path]:
-        """The clip's H.264 preview proxy, building it if needed and telling
-        the UI while it does, so a card can say so (#241)."""
-        proxy = _proxy_path(path)
+    async def _ensure_preview(self, slug: str, path: Path, codec: str = "h264") -> Optional[Path]:
+        """The clip's preview proxy in *codec*, building it if needed and
+        telling the UI while it does, so a card can say so (#241)."""
+        # The window says which codec it needs; remember it for card states.
+        self._preview_codec = codec
+        proxy = _proxy_path(path, codec)
         if proxy.exists() and proxy.stat().st_size > 0:
             return proxy
         task = asyncio.current_task()
@@ -1906,7 +1940,7 @@ class ShareServer:
         try:
             async with self._proxy_lock:
                 meta = await self._get_meta(slug, path)
-                return await _make_preview_proxy(path, meta.get("vcodec", ""))
+                return await _make_preview_proxy(path, meta.get("vcodec", ""), codec)
         finally:
             self._proxy_tasks.discard(task)
             left = self._previews_building[slug] - 1
@@ -1922,7 +1956,7 @@ class ShareServer:
         if slug in self._previews_building:
             return "working"
         try:
-            return "ready" if _proxy_path(path).stat().st_size > 0 else "none"
+            return "ready" if _proxy_path(path, self._preview_codec).stat().st_size > 0 else "none"
         except OSError:
             return "none"
 
@@ -1934,15 +1968,18 @@ class ShareServer:
             raise web.HTTPNotFound()
         if self._proxy_stopping:
             raise web.HTTPServiceUnavailable()
-        asyncio.create_task(self._ensure_preview(slug, path))
+        codec = req.query.get("codec", "h264")
+        if codec not in PREVIEW_CODECS:
+            raise web.HTTPBadRequest(text="codec must be h264 or av1")
+        asyncio.create_task(self._ensure_preview(slug, path, codec))
         return web.json_response({"ok": True})
 
-    async def _serve_preview_proxy(self, slug: str, path: Path):
-        """Return a FileResponse for the clip's H.264 preview proxy, or None to
-        fall back to serving the original."""
+    async def _serve_preview_proxy(self, slug: str, path: Path, codec: str = "h264"):
+        """Return a FileResponse for the clip's preview proxy in *codec*, or
+        None to fall back to serving the original."""
         if self._proxy_stopping:
             raise web.HTTPServiceUnavailable()
-        proxy = await self._ensure_preview(slug, path)
+        proxy = await self._ensure_preview(slug, path, codec)
         if proxy is None or not proxy.exists():
             return None
         return web.FileResponse(

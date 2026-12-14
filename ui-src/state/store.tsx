@@ -12,7 +12,7 @@ import {
 import {api} from '../lib/api';
 import {connectWs} from '../lib/ws';
 import {comboLabel, formatDuration, hotkeyLabel} from '../lib/format';
-import {H264_SUPPORTED} from '../lib/env';
+import {AV1_SUPPORTED, H264_SUPPORTED} from '../lib/env';
 import {ACCENT_NAMES, DEFAULT_ACCENT} from '../theme/accents';
 import type {AccentChoice} from '../theme/viceTheme';
 import {clipTitle, imageSlug, imageTitle, type KeyOverlayState} from '../lib/types';
@@ -553,7 +553,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
 
   // Say it once, on the machines where it is true: clips will never play here.
   useEffect(() => {
-    if (state.ready && !H264_SUPPORTED) {
+    if (state.ready && !H264_SUPPORTED && !AV1_SUPPORTED) {
       dispatch({
         type: 'event',
         event: {
