@@ -730,6 +730,12 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
       if (n.el) {
         n.el._role = n.role;
         n.el._need = entry.seq;
+        // An element kept from earlier is wherever it was left; a preloaded
+        // one has to wait on its in-point, or the cut has to seek.
+        if (n.role === 'next' && !warming(n.el)) {
+          if (!n.el.paused) n.el.pause();
+          seekVideo(n.el, n.parkAt);
+        }
       }
     });
     entry.els.forEach(v => {
