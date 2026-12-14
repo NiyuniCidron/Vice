@@ -1142,6 +1142,7 @@ def _run_webview(url: str) -> None:
             to capture the trace in ~/.local/share/vice/vice-debug.log.
             """
             import subprocess as _sp
+            import tempfile
             payload = (text or "").encode("utf-8")
             preview = (text or "")[:80].replace("\n", "\\n")
             log.debug("copy_to_clipboard: len=%d preview=%r", len(text or ""), preview)
@@ -1151,9 +1152,14 @@ def _run_webview(url: str) -> None:
             for cmd in attempts:
                 p = None
                 try:
-                    p = _sp.Popen(cmd, stdin=_sp.PIPE,
-                                  stdout=_sp.DEVNULL, stderr=_sp.PIPE)
-                    _, stderr = p.communicate(input=payload, timeout=2.0)
+                    # The tool forks a child that keeps the clipboard and
+                    # inherits stderr, so a stderr pipe would wait on it.
+                    with tempfile.TemporaryFile() as err:
+                        p = _sp.Popen(cmd, stdin=_sp.PIPE,
+                                      stdout=_sp.DEVNULL, stderr=err)
+                        p.communicate(input=payload, timeout=2.0)
+                        err.seek(0)
+                        stderr = err.read(400)
                     log.debug("copy_to_clipboard: %s rc=%s stderr=%r",
                               cmd[0], p.returncode,
                               (stderr or b"").decode(errors="replace")[:200])
