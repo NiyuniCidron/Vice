@@ -903,12 +903,69 @@ class PreviewProxyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(again, proxy)
                 self.assertEqual(again.stat().st_mtime_ns, mtime)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg not installed")
+    async def test_h264_source_gets_an_av1_proxy_when_asked(self) -> None:
+        # A window that cannot decode H.264 (stock Fedora QtWebEngine) asks
+        # for AV1; the H.264 source itself must then be converted. Without a
+        # GPU that takes AV1 here, this also covers falling through to SVT-AV1.
+        import vice.share as share_mod
+        if "libsvtav1" not in share_mod._available_encoders():
+            self.skipTest("this ffmpeg has no libsvtav1")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Vice_Clip_1.mp4"
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "testsrc=size=321x241:rate=30:duration=1",
+                 "-c:v", "mpeg4", "-y", str(src)], check=True,
+            )
+            with mock.patch.object(share_mod, "PROXY_DIR", root / "proxies"):
+                proxy = await share_mod._make_preview_proxy(src, "h264", "av1")
+                self.assertIsNotNone(proxy)
+                self.assertEqual(proxy, share_mod._proxy_path(src, "av1"))
+                self.assertNotEqual(proxy, share_mod._proxy_path(src))
+                self.assertEqual(self._vcodec(proxy), "av1")
+
+    async def test_av1_and_vp9_sources_never_get_an_av1_proxy(self) -> None:
+        import vice.share as share_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"):
+                for vcodec in ("av1", "vp9", "vp8"):
+                    self.assertIsNone(await share_mod._make_preview_proxy(
+                        Path(tmp) / "x.mp4", vcodec, "av1"))
+
     async def test_h264_source_never_gets_a_proxy(self) -> None:
         import vice.share as share_mod
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"):
                 proxy = await share_mod._make_preview_proxy(Path(tmp) / "x.mp4", "h264")
                 self.assertIsNone(proxy)
+
+    async def test_without_libx264_the_proxy_uses_openh264(self) -> None:
+        """Fedora's stock ffmpeg (ffmpeg-free) has no libx264, so every
+        preview proxy failed there with "Unknown encoder"."""
+        import vice.share as share_mod
+        captured: list = []
+
+        async def fake_exec(*cmd, **_kwargs):
+            captured.append(list(cmd))
+            Path(cmd[-1]).write_bytes(b"encoded")
+            return DiscordCopyTests._FakeProc()
+
+        # An empty probe is no opinion, so it keeps libx264 as always.
+        for installed, want in (({"libopenh264", "mpeg4"}, "libopenh264"),
+                                ({"libx264", "libopenh264"}, "libx264"),
+                                (set(), "libx264")):
+            captured.clear()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(share_mod, "PROXY_DIR", Path(tmp) / "proxies"), \
+                    mock.patch("vice.recorder._available_encoders", return_value=installed), \
+                    mock.patch("asyncio.create_subprocess_exec", fake_exec):
+                src = Path(tmp) / "Vice_Clip_1.mkv"
+                src.write_bytes(b"not-a-real-mkv")
+                self.assertIsNotNone(await share_mod._make_preview_proxy(src, "hevc"))
+            cmd = captured[0]
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], want, installed)
 
     def test_purge_removes_cached_proxy(self) -> None:
         import vice.share as share_mod
@@ -1034,6 +1091,21 @@ class DiscordCopyTests(unittest.IsolatedAsyncioTestCase):
                     await share_mod._make_discord_copy(src, 450, 6)
             self.assertEqual(len(captured), 1)
             self.assertEqual(src.read_bytes(), b"not-a-real-mkv")
+
+    async def test_without_libx264_the_copy_is_refused_with_the_reason(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, and its OpenH264 cannot hold
+        a bitrate without dropping frames, so no copy is attempted."""
+        import vice.share as share_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "Vice_Clip_1.mkv"
+            src.write_bytes(b"not-a-real-mkv")
+            with mock.patch("vice.recorder._available_encoders",
+                            return_value={"libopenh264", "mpeg4"}), \
+                    mock.patch("asyncio.create_subprocess_exec") as spawn:
+                with self.assertRaisesRegex(share_mod.DiscordNeedsX264, "libx264"):
+                    await share_mod._make_discord_copy(src, 10)
+                spawn.assert_not_called()
+            self.assertFalse((Path(tmp) / share_mod.DISCORD_SUBDIR).exists())
 
     async def test_an_oversized_encode_is_neither_served_nor_cached(self) -> None:
         """The budget aims at the cap, single-pass ABR does not promise it."""
@@ -1444,10 +1516,10 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
         release = asyncio.Event()
         seen = []
 
-        async def make(path, vcodec):
+        async def make(path, vcodec, codec="h264"):
             seen.append(state())
             await release.wait()
-            proxy = _share._proxy_path(path)
+            proxy = _share._proxy_path(path, codec)
             proxy.write_bytes(b"proxy")
             return proxy
 
@@ -1455,6 +1527,7 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(self.server, "_get_meta", new=mock.AsyncMock(return_value={})):
             req = mock.MagicMock()
             req.match_info = {"slug": "Vice_Clip_1"}
+            req.query = {}
             resp = await self.server._api_prepare_preview(req)
             self.assertTrue(json.loads(resp.text)["ok"])
             await asyncio.sleep(0)
@@ -1466,6 +1539,38 @@ class PreviewStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["working"])
         self.assertEqual(state(), "ready")
         self.assertEqual(self.server._broadcast_clip.await_count, 2)
+
+    async def test_av1_preview_is_built_and_tracked_separately(self) -> None:
+        state = lambda: self.server._preview_state("Vice_Clip_1", self.clip)  # noqa: E731
+        calls = []
+
+        async def make(path, vcodec, codec="h264"):
+            calls.append(codec)
+            proxy = _share._proxy_path(path, codec)
+            proxy.write_bytes(b"proxy")
+            return proxy
+
+        # An H.264 preview on disk says nothing about the AV1 one.
+        _share._proxy_path(self.clip).write_bytes(b"h264")
+        with mock.patch.object(_share, "_make_preview_proxy", new=make), \
+                mock.patch.object(self.server, "_get_meta", new=mock.AsyncMock(return_value={})):
+            req = mock.MagicMock()
+            req.match_info = {"slug": "Vice_Clip_1"}
+            req.query = {"codec": "av1"}
+            await self.server._api_prepare_preview(req)
+            for _ in range(5):
+                await asyncio.sleep(0)
+        self.assertEqual(calls, ["av1"])
+        self.assertEqual(state(), "ready")
+        self.assertTrue(_share._proxy_path(self.clip, "av1").exists())
+
+    async def test_prepare_preview_rejects_unknown_codec(self) -> None:
+        req = mock.MagicMock()
+        req.match_info = {"slug": "Vice_Clip_1"}
+        req.query = {"codec": "hevc"}
+        from aiohttp import web
+        with self.assertRaises(web.HTTPBadRequest):
+            await self.server._api_prepare_preview(req)
 
     async def test_a_failed_build_goes_back_to_none(self) -> None:
         with mock.patch.object(_share, "_make_preview_proxy", new=mock.AsyncMock(return_value=None)), \
@@ -1674,7 +1779,15 @@ class TrimEncoderTests(unittest.IsolatedAsyncioTestCase):
         # ffmpeg -encoders failing is no opinion, not "nothing is available".
         self.assertEqual(
             self._candidates("hevc", set(), nvidia=True),
-            ["hevc_nvenc", "hevc_vaapi", "libx265", "libx264"],
+            ["hevc_nvenc", "hevc_vaapi", "libx265", "libx264", "libopenh264"],
+        )
+
+    def test_without_libx264_openh264_is_the_last_resort(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, and its Mesa refuses VAAPI
+        H.264, so a trim of an H.264 clip there had nothing that worked."""
+        self.assertEqual(
+            self._candidates("", {"h264_vaapi", "libopenh264"}, nvidia=False),
+            ["h264_vaapi", "libopenh264"],
         )
 
     def test_the_encoder_that_worked_is_tried_first_next_time(self) -> None:
@@ -2580,6 +2693,36 @@ class EditorApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(resp.status, 200)
                 self.assertEqual(start.call_args.kwargs["max_bytes"], expected)
 
+    async def test_without_libx264_exports_use_openh264_but_not_for_discord(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, so every export failed there.
+        OpenH264 cannot hold a size, so a Discord export is refused instead."""
+        import vice.share as share_mod
+        clip = self.output_dir / "Vice_Clip_1.mp4"
+        clip.write_bytes(b"not-a-real-mp4")
+        self.server.add_clip(clip)
+        self.server._meta["Vice_Clip_1"] = {"duration": 10, "width": 1920,
+                                            "height": 1080, "audio_streams": 1}
+        project = self._project([
+            {"id": "i1", "kind": "clip", "trackId": "V1",
+             "clipId": "Vice_Clip_1", "start": 0, "dur": 10, "offset": 0},
+        ])
+        with mock.patch.object(share_mod, "libx264_available", return_value=False), \
+                mock.patch.object(self.server._exports, "start") as start:
+            async with self.client.post(f"{self.base}/api/editor/export",
+                                        json={"project": project}) as resp:
+                self.assertEqual(resp.status, 200)
+            cmd = start.call_args.args[1]
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "libopenh264")
+            start.reset_mock()
+            async with self.client.post(f"{self.base}/api/editor/export", json={
+                    "project": project, "discord_optimized": True}) as resp:
+                self.assertEqual(resp.status, 400)
+                payload = await resp.json()
+            start.assert_not_called()
+        self.assertIn("libx264", payload["error"])
+        # Only the first, mocked, export left its work folder behind.
+        self.assertEqual(len(list(share_mod.EXPORT_WORK_DIR.glob("*"))), 1)
+
     async def test_cancel_of_unknown_job_is_404(self) -> None:
         async with self.client.post(
                 f"{self.base}/api/editor/export/exp-nope/cancel") as resp:
@@ -3443,7 +3586,19 @@ class ShareTokenTests(unittest.IsolatedAsyncioTestCase):
         token = _share_token(self.server, "Vice_Clip_1")
         with mock.patch.object(self.server, "_serve_preview_proxy") as proxy:
             self.assertEqual(await self._status(f"{self.public}/v/{token}?proxy=1"), 200)
+            self.assertEqual(await self._status(f"{self.public}/v/{token}?proxy=av1"), 200)
         proxy.assert_not_called()
+
+    async def test_the_app_can_ask_for_an_h264_or_av1_preview(self) -> None:
+        with mock.patch.object(self.server, "_serve_preview_proxy",
+                               new=mock.AsyncMock(return_value=None)) as proxy:
+            for query, codec in (("proxy=1", "h264"), ("proxy=av1", "av1")):
+                proxy.reset_mock()
+                self.assertEqual(await self._status(f"{self.local}/v/Vice_Clip_1?{query}"), 200)
+                self.assertEqual(proxy.await_args.args[2], codec)
+            proxy.reset_mock()
+            self.assertEqual(await self._status(f"{self.local}/v/Vice_Clip_1?proxy=hevc"), 200)
+            proxy.assert_not_awaited()
 
     async def test_a_probe_overtaken_by_a_rename_announces_nothing(self) -> None:
         # #246: saving a trim and renaming in the same dialog raced the probe

@@ -1082,6 +1082,46 @@ class RecorderStabilizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cmd[cmd.index("-avoid_negative_ts") + 1], "make_zero")
         self.assertIn("copy", cmd)
 
+    async def test_reencode_trim_and_watermark_use_openh264_without_libx264(self) -> None:
+        """Fedora's stock ffmpeg has no libx264, so the length-trim re-encode
+        and the watermark both failed there and left the clip as it was."""
+        commands: list = []
+
+        class _Proc:
+            returncode = 0
+            stderr = b""
+
+            async def communicate(self):
+                return b"", self.stderr
+
+        async def _fake_exec(*cmd, **_kwargs):
+            commands.append(list(cmd))
+            if "-c" in cmd:  # the copy trim: fail it, so the re-encode runs
+                proc = _Proc()
+                proc.returncode, proc.stderr = 1, b"copy failed"
+                return proc
+            Path(cmd[-1]).write_bytes(b"encoded")
+            return _Proc()
+
+        async def _fake_duration(_: Path) -> float:
+            return 100.0
+
+        from vice.recorder import _apply_watermark, _trim_to_last_n_seconds
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "clip.mp4"
+            clip.write_bytes(b"clip")
+            with mock.patch("vice.recorder._available_encoders",
+                            return_value={"libopenh264", "mpeg4"}), \
+                    mock.patch("vice.recorder._get_duration", new=_fake_duration), \
+                    mock.patch("vice.recorder.asyncio.create_subprocess_exec", new=_fake_exec):
+                await _trim_to_last_n_seconds(clip, 30)
+                await _apply_watermark(clip)
+        reencode, watermark = commands[1], commands[2]
+        for cmd in (reencode, watermark):
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "libopenh264")
+            self.assertEqual(cmd[cmd.index("-pix_fmt") + 1], "yuv420p")
+            self.assertNotIn("libx264", cmd)
+
     async def test_gsr_save_clip_waits_for_finalized_file_before_trim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)

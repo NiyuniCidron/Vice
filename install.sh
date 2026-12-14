@@ -315,15 +315,17 @@ _dnf_ffmpeg_pkg() {
     fi
 }
 
-# ffmpeg-free is built without libx264. Recording, trimming and thumbnails do
-# not need it, so this is a warning and not a failure.
+# Some distributions build ffmpeg without libx264 (Fedora's ffmpeg-free, for
+# one). Vice still works, so this only says what is limited and what fixes it;
+# which ffmpeg to install is the user's call.
 _warn_if_no_libx264() {
     command -v ffmpeg &>/dev/null || return 0
     # Not grep -q, for the same SIGPIPE reason as the NVIDIA check (#325).
     ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null && return 0
     warn "This ffmpeg has no libx264 encoder."
-    warn "Recording, trimming and thumbnails work. Editor exports, watermarks"
-    warn "and share previews need it. Install RPM Fusion's ffmpeg to enable them."
+    warn "Recording, trimming, exports and previews still work, but exports and"
+    warn "watermarks use OpenH264 and look softer, and Discord copies are off."
+    warn "To fix both, install an ffmpeg build that includes libx264, then restart Vice."
 }
 
 install_pkgs_dnf() {
@@ -340,7 +342,6 @@ install_pkgs_dnf() {
         error "Fix dnf repo/package state, then rerun the installer."
         exit 1
     }
-    _warn_if_no_libx264
     # PyQt6 + QtWebEngine for the Chromium-based native window engine.
     # One package per command: dnf fails the whole transaction on a single
     # unknown name, which used to drop PyQt6 and QtWebEngine to PyPI wheels
@@ -690,6 +691,7 @@ case "$PKG" in
     dnf)    install_pkgs_dnf    ;;
     zypper) install_pkgs_zypper ;;
 esac
+_warn_if_no_libx264
 
 # KDE Plasma under Wayland tags clips through kdotool. It is packaged for few
 # distributions, so this says what to install rather than trying to do it.

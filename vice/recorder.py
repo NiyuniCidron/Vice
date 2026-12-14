@@ -1671,6 +1671,21 @@ def _available_encoders() -> set[str]:
         return set()
 
 
+def libx264_available() -> bool:
+    """Whether this ffmpeg has libx264. Fedora's stock ffmpeg (ffmpeg-free)
+    does not. An empty probe is no opinion, so it counts as yes, as it always
+    has."""
+    encoders = _available_encoders()
+    return not encoders or "libx264" in encoders
+
+
+# H.264 without libx264. OpenH264 has no constant-quality mode, and only holds
+# a bitrate by dropping frames, so it gets a generous target instead: on real
+# clips it lands under it, close to libx264 at CRF 23. It only takes yuv420p.
+OPENH264_ARGS = ["-c:v", "libopenh264", "-rc_mode", "bitrate", "-b:v", "8M",
+                 "-maxrate", "12M"]
+
+
 def choose_encoder(preferred: str) -> str:
     """
     Resolve 'auto' or validate a user-specified encoder.
@@ -2272,13 +2287,14 @@ async def _trim_to_last_n_seconds(path: Path, seconds: int) -> Path:
             "-y", str(tmp),
         ]
 
-    def _reencode_trim_cmd() -> list[str]:
+    def _reencode_trim_cmd(x264: bool) -> list[str]:
         return [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             "-ss", str(start), "-i", str(path),
             "-t", str(seconds),
             *KEEP_ALL_STREAMS,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            *(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"] if x264
+              else [*OPENH264_ARGS, "-pix_fmt", "yuv420p"]),
             "-c:a", "aac", "-b:a", "128k",
             *faststart,
             "-y", str(tmp),
@@ -2313,7 +2329,8 @@ async def _trim_to_last_n_seconds(path: Path, seconds: int) -> Path:
     problem = await _trim_problem() if ok else err
     if problem:
         log.warning("ffmpeg copy trim failed, retrying with re-encode: %s", problem)
-        ok, err = await _run_trim(_reencode_trim_cmd(), 120)
+        x264 = await asyncio.to_thread(libx264_available)
+        ok, err = await _run_trim(_reencode_trim_cmd(x264), 120)
         problem = await _trim_problem() if ok else err
         if problem:
             log.error("Could not trim %s, keeping the whole clip: %s", path.name, problem)
@@ -2384,15 +2401,18 @@ _WATERMARK = (
 
 
 async def _apply_watermark(path: Path) -> None:
-    """Burn the Vice watermark into *path* in-place (re-encodes with libx264)."""
+    """Burn the Vice watermark into *path* in-place (re-encodes with libx264,
+    or OpenH264 where this ffmpeg has no libx264)."""
     ext = path.suffix.lstrip(".") or "mp4"
     tmp = path.with_suffix(f".wm.{ext}")
+    x264 = await asyncio.to_thread(libx264_available)
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", str(path),
         "-vf", _WATERMARK,
         *KEEP_ALL_AUDIO,
-        "-c:v", "libx264", "-crf", "23", "-preset", "fast",
+        *(["-c:v", "libx264", "-crf", "23", "-preset", "fast"] if x264
+          else [*OPENH264_ARGS, "-pix_fmt", "yuv420p"]),
         "-c:a", "copy",
         *(["-movflags", "+faststart"] if ext == "mp4" else []),
         "-y", str(tmp),

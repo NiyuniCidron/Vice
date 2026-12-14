@@ -56,7 +56,7 @@ from . import gsr_install
 from .voice import VoiceListener, get_model_path, is_vosk_available
 from .recorder import (GSR_WINDOW_CAPTURE_WAYLAND_ERROR, GSRRecorder, capture_screenshot,
                        create_recorder, filename_tag, gsr_flatpak_installed, gsr_source,
-                       refresh_gsr_probes,
+                       libx264_available, refresh_gsr_probes,
                        gsr_window_capture_supported, reap_orphaned_captures)
 from .runtime import (
     actual_home_dir,
@@ -223,6 +223,8 @@ class ViceDaemon:
         self._ready = False
         # Why the recorder is not running, for the UI banner. Empty when it is.
         self._recorder_error = ""
+        # ffmpeg, ffprobe and libx264, for the UI banner (_media_tools).
+        self._media_tools: Optional[dict] = None
         # Discord Rich Presence, default enabled, but only shown for matched games.
         self._discord_rpc = None  # type: ignore[var-annotated]
         self._discord_task: Optional[asyncio.Task] = None
@@ -283,6 +285,9 @@ class ViceDaemon:
             reap_orphaned_captures()
         except Exception:
             log.exception("Could not check for a leftover recorder")
+
+        # One ffmpeg call, so the first status already has it.
+        self._media_tools = await asyncio.to_thread(_media_tools)
 
         # Share server (web UI + REST API + WebSocket)
         if self.cfg.sharing.enabled:
@@ -1503,6 +1508,7 @@ class ViceDaemon:
             "cpu_fallback":   bool(getattr(self.recorder, "cpu_fallback", False)),
             "cpu_fallback_reason":   getattr(self.recorder, "cpu_fallback_reason", None),
             "codec_fallback": bool(getattr(self.recorder, "codec_fallback", False)),
+            "media_tools":      getattr(self, "_media_tools", None),
             "backend":          self.recorder.name,
             "clips":            self._clips_in_library(),
             **self._session_fields(),
@@ -2016,6 +2022,18 @@ def _installed_via_aur() -> bool:
 def _installed_via_nix() -> bool:
     vice_path = _vice_command_path()
     return vice_path is not None and str(vice_path).startswith("/nix/store/")
+
+
+def _media_tools() -> dict:
+    """Whether ffmpeg, ffprobe and libx264 are here. Without libx264, exports
+    and watermarks fall back to OpenH264 and Discord copies are refused.
+    Starts ffmpeg, so call it off the event loop."""
+    ffmpeg = shutil.which("ffmpeg") is not None
+    return {
+        "ffmpeg": ffmpeg,
+        "ffprobe": shutil.which("ffprobe") is not None,
+        "libx264": ffmpeg and libx264_available(),
+    }
 
 
 def _install_method() -> str:
@@ -2533,9 +2551,17 @@ def doctor() -> None:
     click.echo("")
 
     click.echo("Dependencies")
-    for tool in ("gpu-screen-recorder", "wf-recorder", "ffmpeg", "xdg-open", "systemctl",
-                 "xdotool", "xprop", "wmctrl"):
+    for tool in ("gpu-screen-recorder", "wf-recorder", "ffmpeg", "ffprobe", "xdg-open",
+                 "systemctl", "xdotool", "xprop", "wmctrl"):
         click.echo(f"  {tool}: {shutil.which(tool) or '(not found)'}")
+    media = _media_tools()
+    if media["ffmpeg"] and not media["libx264"]:
+        click.echo("  libx264: not in this ffmpeg. Exports and watermarks use OpenH264, "
+                   "and Discord copies are off.")
+        click.echo("    To fix both, install an ffmpeg build that includes libx264, "
+                   "then restart Vice.")
+    elif media["ffmpeg"]:
+        click.echo("  libx264: yes")
     from .recorder import GSR_FLATPAK_APP, set_gsr_source
     set_gsr_source(cfg.recording.gsr_source)
     click.echo(f"  gpu-screen-recorder Flatpak ({GSR_FLATPAK_APP}): "

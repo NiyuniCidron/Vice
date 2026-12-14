@@ -29,7 +29,7 @@ from typing import Awaitable, Callable, Optional
 
 from importlib.resources import files as _pkg_files
 
-from .recorder import slugify_clip_name
+from .recorder import OPENH264_ARGS, slugify_clip_name
 from .runtime import actual_home_dir
 
 log = logging.getLogger("vice.editor")
@@ -541,9 +541,14 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
                      text_dir: Optional[Path] = None,
                      discord_optimized: bool = False,
                      key_burn: Optional[KeyBurn] = None,
-                     discord_max_mb: int = DISCORD_MAX_MB) -> list[str]:
+                     discord_max_mb: int = DISCORD_MAX_MB,
+                     x264: bool = True) -> list[str]:
     """Build the full ffmpeg argv for a validated project. Pure: callers
-    write out the text files (text_file_contents) before running it."""
+    write out the text files (text_file_contents) before running it.
+
+    Without *x264* (ffmpeg has no libx264) the video is OpenH264. Callers do
+    not ask for a Discord-optimized export then: OpenH264 cannot hold a size.
+    """
     fonts = fonts or font_dir()
     text_dir = text_dir or PROJECT_PATH.parent
     w, h, _ = canvas_for(project, sources)
@@ -644,7 +649,8 @@ def build_export_cmd(project: dict, sources: dict[str, Source], out_path: Path,
                      "-bufsize", f"{video_kbps * 2}k"]
         audio_args = ["-c:a", "aac", "-b:a", f"{audio_kbps}k"]
     else:
-        video_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        video_args = (["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"] if x264
+                      else OPENH264_ARGS)
         audio_args = ["-c:a", "aac", "-b:a", "192k"]
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats",

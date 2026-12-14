@@ -165,6 +165,16 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIsNotNone(helper)
         self.assertNotIn("exit 1", helper.group(0))
 
+    def test_libx264_warning_runs_for_every_package_manager(self) -> None:
+        """Any distribution can ship an ffmpeg without libx264, so the check
+        runs once after the package step, not inside one distro's branch."""
+        script = self.script
+        self.assertIn("    zypper) install_pkgs_zypper ;;\nesac\n_warn_if_no_libx264\n", script)
+        self.assertEqual(script.count("\n    _warn_if_no_libx264\n"), 0)
+        helper = re.search(r"_warn_if_no_libx264\(\) \{.*?\n\}", script, flags=re.S).group(0)
+        self.assertNotIn("RPM Fusion", helper)
+        self.assertNotIn("sudo", helper)
+
     def test_clipboard_tools_installed_per_session_type(self) -> None:
         script = self.script
 
@@ -366,6 +376,14 @@ class PipefailMatchTests(unittest.TestCase):
                       "seq -f ' V....D zzz%g' 3000",
         })
         self.assertNotIn("WARN", out)
+
+    def test_without_libx264_it_says_what_is_limited_and_what_fixes_it(self) -> None:
+        out = self._run("_warn_if_no_libx264", {
+            "ffmpeg": "echo ' V....D libopenh264  OpenH264'; echo ' V....D h264_vaapi  VAAPI'",
+        })
+        self.assertIn("has no libx264", out)
+        self.assertIn("Discord copies are off", out)
+        self.assertIn("install an ffmpeg build that includes libx264", out)
 
 
 class GsrUpgradeTests(unittest.TestCase):

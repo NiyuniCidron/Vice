@@ -14,7 +14,7 @@ import './styles/settings.css';
 import './styles/editor.css';
 
 import {initLocale, subscribeLocale, t} from './lib/i18n';
-import {setNativeTrayLabels} from './lib/env';
+import {probeCodecs, setNativeTrayLabels} from './lib/env';
 import {applyEffects, isEffectsMode} from './lib/effects';
 import {api} from './lib/api';
 import {accentVars, resolveAccent} from './theme/viceTheme';
@@ -128,10 +128,15 @@ void api
     delete document.documentElement.dataset.motion;
   });
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <StoreProvider>
-      <App />
-    </StoreProvider>
-  </StrictMode>,
-);
+// Also before the first render: which clips need a preview proxy depends on what this engine
+// really decodes, and canPlayType does not say (Fedora answers "probably" for
+// H.264 and then refuses every file).
+void probeCodecs().finally(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <StoreProvider>
+        <App />
+      </StoreProvider>
+    </StrictMode>,
+  );
+});
