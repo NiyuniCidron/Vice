@@ -1127,7 +1127,10 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
     renderPreviewFrame(true);
     const start = () => {
       if (!playing || raf) return;
-      lastTick = performance.now();
+      // The ticks are stamped with their frame's time, which can be earlier
+      // than performance.now(); start on that same clock, or the first step
+      // runs the playhead backwards.
+      lastTick = Number(document.timeline.currentTime ?? performance.now());
       raf = requestAnimationFrame(tick);
     };
     const lead = master && master.cur;
