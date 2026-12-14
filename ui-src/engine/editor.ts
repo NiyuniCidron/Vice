@@ -730,6 +730,12 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
       if (n.el) {
         n.el._role = n.role;
         n.el._need = entry.seq;
+        // An element kept from earlier is wherever it was left; a preloaded
+        // one has to wait on its in-point, or the cut has to seek.
+        if (n.role === 'next' && !warming(n.el)) {
+          if (!n.el.paused) n.el.pause();
+          seekVideo(n.el, n.parkAt);
+        }
       }
     });
     entry.els.forEach(v => {
@@ -1124,7 +1130,10 @@ export function createEditorEngine(deps: EditorDeps): EditorEngine {
     renderPreviewFrame(true);
     const start = () => {
       if (!playing || raf) return;
-      lastTick = performance.now();
+      // The ticks are stamped with their frame's time, which can be earlier
+      // than performance.now(); start on that same clock, or the first step
+      // runs the playhead backwards.
+      lastTick = Number(document.timeline.currentTime ?? performance.now());
       raf = requestAnimationFrame(tick);
     };
     const lead = master && master.cur;
